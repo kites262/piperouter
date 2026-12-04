@@ -78,6 +78,7 @@ func newTransparencyFixture(t *testing.T) (*recordingUpstream, *testProxy, strin
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: %s
@@ -157,10 +158,12 @@ func TestForwardHeaderStripping(t *testing.T) {
 version: v0.3
 routes:
   - name: strip
+    listen: "*"
     prefix: /strip
     options:
       target: %s
   - name: keep
+    listen: "*"
     prefix: /keep
     options:
       target: %s
@@ -339,10 +342,12 @@ func TestRewriteEndToEnd(t *testing.T) {
 version: v0.3
 routes:
   - name: openai
+    listen: "*"
     prefix: /openai
     options:
       target: %s/v1
   - name: keep
+    listen: "*"
     prefix: /svc
     options:
       target: %s

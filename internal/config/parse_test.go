@@ -16,6 +16,7 @@ const minimalYAML = `
 version: v0.3
 routes:
   - name: r1
+    listen: "*"
     prefix: /r1
     options:
       target: https://example.com
@@ -152,6 +153,7 @@ func TestRouteOptionsRoundTrip(t *testing.T) {
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /v1
     match: prefix
     options:
@@ -160,6 +162,7 @@ routes:
       strip_prefix: false
   - name: landing
     type: static
+    listen: "*"
     prefix: /
     match: exact
     options:

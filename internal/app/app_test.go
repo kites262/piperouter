@@ -46,6 +46,7 @@ runtime:
   recent_logs: 64
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: %s
@@ -231,6 +232,7 @@ func TestHotReloadAddsRoute(t *testing.T) {
 	}
 	cfg.Routes = append(cfg.Routes, config.RouteConfig{
 		Name:   "extra",
+		Listen: "*",
 		Prefix: "/extra",
 		Proxy:  &config.ProxyOptions{Target: backend.URL},
 	})

@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kites262/piperouter/internal/config"
 	"github.com/kites262/piperouter/internal/router"
 	"github.com/kites262/piperouter/internal/runtime"
 	"github.com/kites262/piperouter/internal/transport"
@@ -49,12 +50,14 @@ const (
 	StageResponse = "response" // connected, but no usable HTTP response arrived
 )
 
-// RequestTest asks for a probe of a full inbound request path, matched
-// against the live route table exactly like the data plane (longest-prefix,
-// path-segment boundary). Path must be empty or start with "/"; empty is
-// treated as "/". Method defaults to GET; only GET, HEAD and POST are
-// allowed. An optional JSON body and request headers exercise active rules.
+// RequestTest asks for a probe of a full inbound request path and inbound
+// Host (`listen`), matched against the live route table exactly like the data
+// plane (host-first, longest-prefix, wildcard "*" fallback). Listen is
+// required ("*" probes wildcard matching; otherwise a host[:port] value).
+// Path must be empty or start with "/"; empty is treated as "/". Method
+// defaults to GET; only GET, HEAD and POST are allowed.
 type RequestTest struct {
+	Listen  string            `json:"listen"`
 	Path    string            `json:"path"`
 	Method  string            `json:"method"`
 	Body    string            `json:"body,omitempty"`
@@ -85,7 +88,8 @@ type TransportTest struct {
 // means the network link works, so OK is true (PRD §16.1).
 type Result struct {
 	OK               bool    `json:"ok"`
-	Route            string  `json:"route"` // matched/named route; empty when N/A
+	Route            string  `json:"route"`            // matched/named route; empty when N/A
+	Listen           string  `json:"listen,omitempty"` // computed inbound listen used for matching
 	TargetURL        string  `json:"target_url"`
 	Transport        string  `json:"transport"`
 	Status           int     `json:"status"`      // 0 if no HTTP response
@@ -130,6 +134,18 @@ func TestRequest(ctx context.Context, snap *runtime.Snapshot, t RequestTest) Res
 		return resolveFailure("", "", "", "no active configuration")
 	}
 
+	reqHost := strings.TrimSpace(t.Listen)
+	if reqHost == "" {
+		return resolveFailure("", "", "", `listen is required (use "*" or host[:port])`)
+	}
+	if reqHost == config.ListenAll {
+		reqHost = ""
+	} else {
+		if strings.ContainsAny(reqHost, "/?#@ \t\r\n") || strings.Contains(reqHost, "://") {
+			return resolveFailure("", "", "", "listen must be \"*\" or host[:port]")
+		}
+	}
+
 	path := t.Path
 	if path == "" {
 		path = "/"
@@ -142,43 +158,59 @@ func TestRequest(ctx context.Context, snap *runtime.Snapshot, t RequestTest) Res
 		return resolveFailure("", "", "", err.Error())
 	}
 
-	route := snap.Table.Match(reqURL.EscapedPath())
+	route, computedListen := snap.Table.MatchHost(reqHost, reqURL.EscapedPath())
 	if route == nil {
-		return resolveFailure("", "", "", "no route matched")
+		res := resolveFailure("", "", "", "no route matched")
+		res.Listen = computedListen
+		return res
 	}
 	if t.Body != "" && method != http.MethodPost {
-		return resolveFailure(route.Name, "", route.TransportName, "a request body requires POST")
+		res := resolveFailure(route.Name, "", route.TransportName, "a request body requires POST")
+		res.Listen = computedListen
+		return res
 	}
 	seenHeaders := make(map[string]bool, len(t.Headers))
 	for name, value := range t.Headers {
 		if !validHeader(name, value) {
-			return resolveFailure(route.Name, "", route.TransportName, "invalid request header")
+			res := resolveFailure(route.Name, "", route.TransportName, "invalid request header")
+			res.Listen = computedListen
+			return res
 		}
 		canonical := http.CanonicalHeaderKey(name)
 		if seenHeaders[canonical] {
-			return resolveFailure(route.Name, "", route.TransportName, "duplicate request header")
+			res := resolveFailure(route.Name, "", route.TransportName, "duplicate request header")
+			res.Listen = computedListen
+			return res
 		}
 		seenHeaders[canonical] = true
 		switch http.CanonicalHeaderKey(name) {
 		case "Host", "Content-Length", "Transfer-Encoding", "Connection", "Proxy-Connection", "Upgrade", "Trailer", "Te", "Proxy-Authorization", "Proxy-Authenticate":
-			return resolveFailure(route.Name, "", route.TransportName, "protocol-managed headers cannot be set")
+			res := resolveFailure(route.Name, "", route.TransportName, "protocol-managed headers cannot be set")
+			res.Listen = computedListen
+			return res
 		}
 	}
 	if t.Body != "" {
 		for name, value := range t.Headers {
 			if strings.EqualFold(name, "Content-Encoding") && value != "" && !strings.EqualFold(strings.TrimSpace(value), "identity") {
-				return resolveFailure(route.Name, "", route.TransportName, "JSON body must not be content-encoded")
+				res := resolveFailure(route.Name, "", route.TransportName, "JSON body must not be content-encoded")
+				res.Listen = computedListen
+				return res
 			}
 			if strings.EqualFold(name, "Content-Type") {
 				media, _, err := mime.ParseMediaType(value)
 				media = strings.ToLower(media)
 				if err != nil || !(media == "application/json" || strings.HasPrefix(media, "application/") && strings.HasSuffix(media, "+json")) {
-					return resolveFailure(route.Name, "", route.TransportName, "body requires a JSON content type")
+					res := resolveFailure(route.Name, "", route.TransportName, "body requires a JSON content type")
+					res.Listen = computedListen
+					return res
 				}
 			}
 		}
 	}
-	return probeRoute(ctx, snap, route, method, reqURL, t)
+	res := probeRoute(ctx, snap, route, method, reqURL, t)
+	res.Listen = computedListen
+	return res
 }
 
 func validHeader(name, value string) bool {
@@ -242,7 +274,9 @@ func TestRoute(ctx context.Context, snap *runtime.Snapshot, t RouteTest) Result 
 	if err != nil {
 		return resolveFailure(route.Name, "", route.TransportName, err.Error())
 	}
-	return probeRoute(ctx, snap, route, method, reqURL)
+	res := probeRoute(ctx, snap, route, method, reqURL)
+	res.Listen = route.Listen
+	return res
 }
 
 // TestTransport probes an absolute http/https URL through the named

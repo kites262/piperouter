@@ -33,6 +33,7 @@ version: v0.3
 routes:
   - name: landing
     type: static
+    listen: "*"
     prefix: /
     options:
       file: ` + rel + `

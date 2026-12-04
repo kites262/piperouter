@@ -141,6 +141,8 @@ export interface StaticRouteOptions {
 export interface RouteConfigBase {
   name: string
   enabled: boolean
+  /** Required: "*" (match every inbound Host) or specific host / host:port. */
+  listen: string
   prefix: string
   /** "prefix" (default longest-prefix on segment boundaries) or "exact" (only a path equal to prefix). */
   match: RouteMatch
@@ -154,6 +156,11 @@ export interface RouteConfigBase {
 export type RouteConfig =
   | (RouteConfigBase & { type: 'proxy'; options: ProxyRouteOptions })
   | (RouteConfigBase & { type: 'static'; options: StaticRouteOptions })
+
+/** Canonical route listen value. */
+export function routeListen(route: RouteConfig): string {
+  return route.listen.trim()
+}
 
 /** Display string for the route's destination: proxy target URL or static file path. */
 export function routeDestination(route: RouteConfig): string {
@@ -243,6 +250,18 @@ export interface RouteUpsertRequest {
   route: RouteConfig
 }
 
+/** PUT /api/v1/routes-order request body. */
+export interface RouteReorderRequest {
+  revision?: string
+  names: string[]
+}
+
+/** PUT /api/v1/routes-order response body. */
+export interface RouteReorderResponse {
+  revision: string
+  routes: RouteConfig[]
+}
+
 /** POST /api/v1/transports and PUT /api/v1/transports/{name} request body. */
 export interface TransportUpsertRequest {
   revision?: string
@@ -328,6 +347,7 @@ export interface ForwardHeader {
 export interface AccessLogEntry {
   time: TimeString
   route: string
+  listen: string
   method: string
   path: string
   status: number
@@ -402,6 +422,8 @@ export interface LogsQuery {
 
 /** POST /api/v1/diagnostics/request request body. Method defaults to GET. */
 export interface RequestTestRequest {
+  /** Required inbound Host[:port] or "*". */
+  listen: string
   /** Full inbound path (must start with `/`; empty → `/`). */
   path?: string
   method?: string
@@ -428,6 +450,8 @@ export interface DiagnosticsResult {
   ok: boolean
   /** Matched/named route; empty when N/A (transport tests or no match). */
   route: string
+  /** Computed canonical inbound host[:port] (or "*") evaluated for matching. */
+  listen?: string
   target_url: string
   transport: string
   status: number

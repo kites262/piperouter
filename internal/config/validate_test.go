@@ -18,8 +18,8 @@ func baseConfig() *Config {
 			{Name: "us-socks", Type: TransportSOCKS5, URL: "socks5://127.0.0.1:1080"},
 		},
 		Routes: []RouteConfig{
-			{Name: "openai", Prefix: "/openai", Proxy: &ProxyOptions{Target: "https://api.openai.com/v1", Transport: "jp-proxy"}},
-			{Name: "github", Prefix: "/github", Proxy: &ProxyOptions{Target: "https://api.github.com"}},
+			{Name: "openai", Listen: "*", Prefix: "/openai", Proxy: &ProxyOptions{Target: "https://api.openai.com/v1", Transport: "jp-proxy"}},
+			{Name: "github", Listen: "*", Prefix: "/github", Proxy: &ProxyOptions{Target: "https://api.github.com"}},
 		},
 	}
 	c.Normalize()
@@ -42,6 +42,7 @@ func TestValidateAcceptsStaticFileRoute(t *testing.T) {
 	c.Routes = append(c.Routes, RouteConfig{
 		Name:   "landing",
 		Type:   RouteTypeStatic,
+		Listen: "*",
 		Prefix: "/",
 		Static: &StaticOptions{File: path},
 	})
@@ -93,7 +94,7 @@ func TestValidateRejectionMatrix(t *testing.T) {
 		{
 			name: "duplicate route name",
 			mutate: func(c *Config) {
-				c.Routes = append(c.Routes, RouteConfig{Name: "openai", Prefix: "/dup", Proxy: &ProxyOptions{Target: "https://dup.example.com", Transport: DirectName}})
+				c.Routes = append(c.Routes, RouteConfig{Name: "openai", Listen: "*", Prefix: "/dup", Proxy: &ProxyOptions{Target: "https://dup.example.com", Transport: DirectName}})
 			},
 			want: []string{"duplicate route name"},
 		},
@@ -107,7 +108,7 @@ func TestValidateRejectionMatrix(t *testing.T) {
 		{
 			name: "duplicate prefix",
 			mutate: func(c *Config) {
-				c.Routes = append(c.Routes, RouteConfig{Name: "other", Prefix: "/openai", Proxy: &ProxyOptions{Target: "https://dup.example.com", Transport: DirectName}})
+				c.Routes = append(c.Routes, RouteConfig{Name: "other", Listen: "*", Prefix: "/openai", Proxy: &ProxyOptions{Target: "https://dup.example.com", Transport: DirectName}})
 			},
 			want: []string{"duplicate prefix"},
 		},
@@ -397,7 +398,7 @@ func TestValidatePrefixForms(t *testing.T) {
 			c := &Config{
 				Version: SupportedVersion,
 				Routes: []RouteConfig{
-					{Name: "r1", Prefix: tt.prefix, Proxy: &ProxyOptions{Target: "https://example.com"}},
+					{Name: "r1", Listen: "*", Prefix: tt.prefix, Proxy: &ProxyOptions{Target: "https://example.com"}},
 				},
 			}
 			c.Normalize()
@@ -448,7 +449,7 @@ func TestValidateExplicitDirectRoute(t *testing.T) {
 	c := &Config{
 		Version: SupportedVersion,
 		Routes: []RouteConfig{
-			{Name: "r1", Prefix: "/r1", Proxy: &ProxyOptions{Target: "https://example.com", Transport: DirectName}},
+			{Name: "r1", Listen: "*", Prefix: "/r1", Proxy: &ProxyOptions{Target: "https://example.com", Transport: DirectName}},
 		},
 	}
 	c.Normalize()

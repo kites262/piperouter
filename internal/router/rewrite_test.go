@@ -204,6 +204,7 @@ func TestRewrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tbl := mustTable(t, config.RouteConfig{
 				Name:   "r",
+				Listen: "*",
 				Prefix: tc.prefix,
 				Proxy: &config.ProxyOptions{
 					Target:      tc.target,

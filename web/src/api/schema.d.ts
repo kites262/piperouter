@@ -82,10 +82,34 @@ export interface paths {
         put?: never;
         /**
          * Create a route
-         * @description Adds a route and hot-applies the configuration. A duplicate name or
-         *     prefix yields `400 validation_failed`.
+         * @description Prepends a route at the top of `routes[]` (highest evaluation priority)
+         *     and hot-applies the configuration. A duplicate name or duplicate
+         *     `(listen, prefix, match)` yields `400 validation_failed`.
          */
         post: operations["createRoute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routes-order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Reorder routes
+         * @description Reorders `routes[]` to match `names` (which must be an exact
+         *     permutation of all configured route names) and hot-applies the
+         *     configuration. Route order determines evaluation priority (top-to-bottom,
+         *     first match wins).
+         */
+        put: operations["reorderRoutes"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -622,12 +646,17 @@ export interface components {
              */
             type: "proxy" | "static";
             /**
+             * @description Required inbound Host[:port] filter, or "*" to match any host. Routes are evaluated top-to-bottom in configuration order (first match wins); a non-"*" listen requires an exact match against the normalized inbound Host header. No default is applied by the API.
+             * @example *
+             */
+            listen: string;
+            /**
              * @description Request path prefix. Must start with "/"; a non-root prefix must not end with "/"; must not contain "?", "#", ".." or "//" segments. "/" matches everything (unless match is "exact").
              * @example /openai
              */
             prefix: string;
             /**
-             * @description How prefix is compared to request paths. "prefix" (default) is longest-prefix matching on path-segment boundaries; "exact" matches only a request path equal to prefix — nothing below it.
+             * @description How prefix is compared to request paths. "prefix" (default) matches on path-segment boundaries; "exact" matches only a request path equal to prefix — nothing below it.
              * @default prefix
              * @example prefix
              * @enum {string}
@@ -766,6 +795,19 @@ export interface components {
             revision: string;
             route: components["schemas"]["RouteConfig"];
         };
+        /** @description Route list reorder request (top-to-bottom evaluation order). */
+        RouteReorderRequest: {
+            /** @description Expected active revision; omit or leave empty to skip the conflict check. */
+            revision?: string;
+            /** @description Exact permutation of all configured route names in desired top-to-bottom order. */
+            names: string[];
+        };
+        /** @description Result of reordering routes. */
+        RouteReorderResponse: {
+            /** @description New active configuration revision. */
+            revision: string;
+            routes: components["schemas"]["RouteConfig"][];
+        };
         TransportListResponse: {
             /** @description The synthetic built-in entry `{"name":"direct","type":"direct","url":""}` first, then configured transports in configuration order. */
             transports: components["schemas"]["TransportConfig"][];
@@ -883,6 +925,11 @@ export interface components {
             time: string;
             /** @description Matched route name; empty if the request matched no route. */
             route: string;
+            /**
+             * @description Computed canonical inbound host[:port] (or "*") evaluated during route matching.
+             * @example coodex.top
+             */
+            listen: string;
             /** @example GET */
             method: string;
             /**
@@ -968,8 +1015,13 @@ export interface components {
             streaming?: string;
             error?: string;
         };
-        /** @description Inbound-request diagnostics: path is matched against the live route table exactly like the data plane. */
+        /** @description Inbound-request diagnostics: listen and path are matched against the live route table in top-to-bottom route order (first match wins), exactly like the data plane. */
         RequestTestRequest: {
+            /**
+             * @description Required inbound Host[:port] or "*" to simulate.
+             * @example *
+             */
+            listen: string;
             /**
              * @description Full request path as a client would send (must start with `/`; empty is treated as `/`).
              * @example /openai/models
@@ -1031,6 +1083,11 @@ export interface components {
              * @example openai
              */
             route: string;
+            /**
+             * @description Computed canonical inbound host[:port] (or "*") evaluated by a request/route probe. Omitted for transport-only probes.
+             * @example coodex.top
+             */
+            listen?: string;
             /**
              * @description Final rewritten target URL that was probed.
              * @example https://api.openai.com/v1/models
@@ -1280,6 +1337,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RouteEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequestValidation"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["OriginNotAllowed"];
+            409: components["responses"]["RevisionConflict"];
+        };
+    };
+    reorderRoutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RouteReorderRequest"];
+            };
+        };
+        responses: {
+            /** @description Routes reordered; new configuration revision and ordered list returned. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteReorderResponse"];
                 };
             };
             400: components["responses"]["BadRequestValidation"];

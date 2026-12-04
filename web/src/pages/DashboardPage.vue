@@ -4,12 +4,13 @@ import { RotateCw, ServerCrash, TriangleAlert } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 
 import { ApiError, getLogs, getMetrics, getMetricsHistory, getStatus, listRoutes } from '@/api/client'
-import type {
-  AccessLogEntry,
-  MetricsHistoryResponse,
-  MetricsSnapshot,
-  RouteMetrics,
-  StatusResponse,
+import {
+  routeListen,
+  type AccessLogEntry,
+  type MetricsHistoryResponse,
+  type MetricsSnapshot,
+  type RouteMetrics,
+  type StatusResponse,
 } from '@/api/types'
 import {
   formatCount,
@@ -48,7 +49,12 @@ async function fetchAll(): Promise<void> {
     }
     status.value = st
     metrics.value = m
-    prefixes.value = Object.fromEntries(routes.map((r) => [r.name, r.prefix]))
+    prefixes.value = Object.fromEntries(
+      routes.map((r) => [
+        r.name,
+        routeListen(r) === '*' ? r.prefix : `${routeListen(r)}${r.prefix}`,
+      ]),
+    )
     errorEntries.value = entries
     loadError.value = null
   } catch (err) {

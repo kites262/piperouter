@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import type { RouteConfig } from '@/api/types'
+import { routeListen, type RouteConfig } from '@/api/types'
 
 /**
  * Horizontal pipeline diagram:
@@ -34,18 +34,22 @@ interface Stage {
 
 const stages = computed<Stage[]>(() => {
   const r = props.route
+  const listenVal = routeListen(r)
   const clientStage: Stage = {
     key: 'client',
-    label: 'Client',
-    value: 'HTTP',
-    sub: 'inbound',
-    title: 'Incoming client request',
+    label: 'Listen',
+    value: listenVal,
+    sub: listenVal === '*' ? 'all hosts' : 'exact host',
+    title:
+      listenVal === '*'
+        ? 'listen: "*" — matches any inbound Host in top-to-bottom route order'
+        : `listen: "${listenVal}" — exact match on inbound Host ${listenVal}`,
   }
   const prefixStage: Stage = {
     key: 'prefix',
     label: 'Prefix',
     value: r.prefix,
-    sub: r.match === 'exact' ? 'exact match' : 'longest match',
+    sub: r.match === 'exact' ? 'exact match' : 'prefix match',
     title: r.match === 'exact' ? `${r.prefix} (match: exact)` : r.prefix,
   }
   if (r.type === 'static') {

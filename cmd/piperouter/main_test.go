@@ -22,6 +22,7 @@ func writeFile(t *testing.T, name, content string) string {
 const validYAML = `version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: https://api.example.com

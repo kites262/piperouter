@@ -75,6 +75,10 @@ function statusLabel(e: AccessLogEntry): string {
           </p>
           <p class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-fg-muted">
             <span class="shrink-0 font-mono">{{ formatLocalTime(e.time) }}</span>
+            <template v-if="e.listen && e.listen !== '*'">
+              <span aria-hidden="true">·</span>
+              <span class="truncate font-mono">{{ e.listen }}</span>
+            </template>
             <span aria-hidden="true">·</span>
             <span class="truncate">{{ e.route !== '' ? e.route : 'unmatched' }}</span>
             <template v-if="e.error !== ''">

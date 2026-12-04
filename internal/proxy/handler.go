@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kites262/piperouter/internal/config"
 	"github.com/kites262/piperouter/internal/logging"
 	"github.com/kites262/piperouter/internal/metrics"
 	"github.com/kites262/piperouter/internal/router"
@@ -143,6 +144,7 @@ func (h *handler) DrainWebSockets(ctx context.Context) {
 // second heap object.
 type requestState struct {
 	routeName         string
+	listen            string                // computed canonical inbound host[:port] (or "*")
 	transportName     string
 	path              string                // escaped path, never includes the query (§14.3)
 	streaming         metrics.StreamKind    // final stream kind, also used by handle.Done
@@ -173,7 +175,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if capture != nil {
 		rw.details = capture
 	}
-	st := &requestState{path: r.URL.EscapedPath(), details: capture}
+	computedListen := config.NormalizeRequestHost(r.Host)
+	if computedListen == "" {
+		computedListen = config.ListenAll
+	}
+	st := &requestState{
+		listen:  computedListen,
+		path:    r.URL.EscapedPath(),
+		details: capture,
+	}
 	defer h.finalize(rw, r, st, start)
 
 	snap := h.sp.Current()
@@ -184,7 +194,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	route := snap.Table.Match(st.path)
+	route, matchedListen := snap.Table.MatchHost(r.Host, st.path)
+	st.listen = matchedListen
 	if route == nil {
 		// Unmatched requests carry no route label; only global counters
 		// and the access log record them (bounded labels §22.2).
@@ -289,6 +300,7 @@ func (h *handler) finalize(rw *responseRecorder, r *http.Request, st *requestSta
 	entry := logging.AccessEntry{
 		Time:       start,
 		Route:      st.routeName,
+		Listen:     truncateHeaderLike(st.listen),
 		Method:     r.Method,
 		Path:       truncatePath(st.path), // never the query string (§14.3); capped so the ring stays bounded (§22.2)
 		Status:     rw.status,
@@ -328,6 +340,18 @@ func truncatePath(p string) string {
 		return p
 	}
 	return p[:maxLoggedPath] + "…(truncated)"
+}
+
+// truncateHeaderLike bounds a short header-derived string (such as Listen) and
+// clones it when ring-retained so it never pins the request's header slab.
+func truncateHeaderLike(v string) string {
+	if v == config.ListenAll || v == "" {
+		return v
+	}
+	if len(v) > maxLoggedHeaderValue {
+		return strings.Clone(v[:maxLoggedHeaderValue]) + "…(truncated)"
+	}
+	return strings.Clone(v)
 }
 
 // maxLoggedHeaderValue caps each captured forward-header value so the ring

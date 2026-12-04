@@ -76,6 +76,7 @@ func TestSSEStreamsIncrementally(t *testing.T) {
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: %s
@@ -188,6 +189,7 @@ func TestSSETerminalEventFollowedByClientCloseIsSuccessful(t *testing.T) {
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: %s
@@ -238,6 +240,7 @@ func TestRequestBodyStreams(t *testing.T) {
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: %s

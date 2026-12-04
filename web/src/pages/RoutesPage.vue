@@ -1,6 +1,15 @@
 <!-- Routes list (PRD §19.2) — table with live per-route metrics + CRUD. -->
 <script setup lang="ts">
-import { FlaskConical, Pencil, Plus, RefreshCw, Route as RouteIcon, Trash2 } from 'lucide-vue-next'
+import {
+  AlertTriangle,
+  FlaskConical,
+  GripVertical,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Route as RouteIcon,
+  Trash2,
+} from 'lucide-vue-next'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
@@ -10,12 +19,14 @@ import {
   getConfig,
   getMetrics,
   listTransports,
+  reorderRoutes,
   updateRoute,
 } from '@/api/client'
-import { routeDestination, routeTransport } from '@/api/types'
+import { routeDestination, routeListen, routeTransport } from '@/api/types'
 import type { OverwriteRule, RouteConfig, RouteMetrics, TransportConfig } from '@/api/types'
 import RouteFormDialog from '@/components/routes/RouteFormDialog.vue'
 import RouteTestDialog from '@/components/routes/RouteTestDialog.vue'
+import { shadowedBy } from '@/components/routes/validation'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
@@ -99,7 +110,9 @@ usePolling(
 type BadgeVariant = 'default' | 'accent' | 'success' | 'warning' | 'danger' | 'muted'
 
 interface RouteRow {
+  index: number
   route: RouteConfig
+  shadowedByName: string | null
   transportVariant: BadgeVariant
   transportMissing: boolean
   requests: string
@@ -157,16 +170,19 @@ function relativeTime(iso: string | null): string {
 const transportTypes = computed(() => new Map(transports.value.map((t) => [t.name, t.type])))
 
 const rows = computed<RouteRow[]>(() => {
+  const list = routes.value ?? []
   const metrics = metricsByName.value
   const types = transportTypes.value
-  return (routes.value ?? []).map((route) => {
+  return list.map((route, index) => {
     const m = metrics.get(route.name) ?? null
     const isStatic = route.type === 'static'
     const type = isStatic ? 'static' : types.get(routeTransport(route))
     const rate = errorRate(m)
     const last = m?.last_request_at ?? null
     return {
+      index,
       route,
+      shadowedByName: shadowedBy(list, index),
       transportVariant:
         isStatic
           ? 'success'
@@ -215,6 +231,102 @@ async function toggleEnabled(route: RouteConfig, next: boolean): Promise<void> {
     handleMutationError(err, `Failed to ${next ? 'enable' : 'disable'} "${route.name}"`)
   } finally {
     pendingToggles.delete(route.name)
+  }
+}
+
+// --- drag & keyboard reorder ------------------------------------------------
+
+const reordering = ref(false)
+const dragFromIndex = ref<number | null>(null)
+const dragOverIndex = ref<number | null>(null)
+const dragPosition = ref<'before' | 'after'>('before')
+const handleArmedIndex = ref<number | null>(null)
+
+async function applyOrder(nextList: RouteConfig[], prevList: RouteConfig[]): Promise<void> {
+  if (reordering.value) return
+  routes.value = nextList
+  reordering.value = true
+  try {
+    const res = await reorderRoutes(
+      nextList.map((r) => r.name),
+      revision.value,
+    )
+    routes.value = res.routes
+    revision.value = res.revision
+    toast.success('Route priority order updated')
+  } catch (err) {
+    routes.value = prevList
+    handleMutationError(err, 'Failed to reorder routes')
+  } finally {
+    reordering.value = false
+  }
+}
+
+function moveRoute(fromIdx: number, toIdx: number): void {
+  const current = routes.value
+  if (!current || reordering.value) return
+  if (fromIdx < 0 || fromIdx >= current.length || toIdx < 0 || toIdx >= current.length) return
+  if (fromIdx === toIdx) return
+  const prev = [...current]
+  const next = [...current]
+  const [moved] = next.splice(fromIdx, 1)
+  if (!moved) return
+  next.splice(toIdx, 0, moved)
+  void applyOrder(next, prev)
+}
+
+function onDragStart(event: DragEvent, idx: number): void {
+  if (reordering.value || handleArmedIndex.value !== idx) {
+    event.preventDefault()
+    return
+  }
+  dragFromIndex.value = idx
+  dragOverIndex.value = idx
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(idx))
+  }
+}
+
+function onDragOver(event: DragEvent, idx: number): void {
+  if (dragFromIndex.value === null) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  const el = event.currentTarget as HTMLElement | null
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    dragPosition.value = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  }
+  dragOverIndex.value = idx
+}
+
+function onDrop(event: DragEvent, idx: number): void {
+  event.preventDefault()
+  const from = dragFromIndex.value
+  const pos = dragPosition.value
+  dragFromIndex.value = null
+  dragOverIndex.value = null
+  handleArmedIndex.value = null
+  if (from === null) return
+  let target = pos === 'after' ? idx + 1 : idx
+  if (from < target) target -= 1
+  moveRoute(from, target)
+}
+
+function onDragEnd(): void {
+  dragFromIndex.value = null
+  dragOverIndex.value = null
+  handleArmedIndex.value = null
+}
+
+function onHandleKeydown(event: KeyboardEvent, idx: number): void {
+  if (!event.altKey) return
+  if (event.key === 'ArrowUp' && idx > 0) {
+    event.preventDefault()
+    moveRoute(idx, idx - 1)
+  } else if (event.key === 'ArrowDown' && routes.value && idx < routes.value.length - 1) {
+    event.preventDefault()
+    moveRoute(idx, idx + 1)
   }
 }
 
@@ -287,7 +399,8 @@ function goDetail(name: string): void {
       <div>
         <h1 class="text-lg font-semibold tracking-tight text-fg">Routes</h1>
         <p class="mt-1 text-sm text-fg-muted">
-          Prefix → target mappings with live per-route metrics.
+          Evaluated top-to-bottom (first match wins). Drag the handle to adjust priority; new
+          routes are inserted at the top.
         </p>
       </div>
       <Button @click="openCreate">
@@ -334,22 +447,26 @@ function goDetail(name: string): void {
       </p>
       <Table>
         <colgroup>
-          <col class="w-[12%]" />
+          <col class="w-[3.75rem]" />
+          <col class="w-[11%]" />
           <col class="w-[4.5rem]" />
-          <col class="w-[12%]" />
+          <col class="w-[11%]" />
+          <col class="w-[11%]" />
           <col />
-          <col class="w-[10%]" />
-          <col class="w-[7%]" />
-          <col class="w-[7%]" />
-          <col class="w-[7%]" />
           <col class="w-[9%]" />
+          <col class="w-[7%]" />
+          <col class="w-[7%]" />
+          <col class="w-[6%]" />
+          <col class="w-[8%]" />
           <!-- 3× size-sm icon buttons + cell padding — same right inset as Transports. -->
           <col class="w-[9.5rem]" />
         </colgroup>
         <THead>
           <tr>
+            <Th><span class="block text-center">#</span></Th>
             <Th>Name</Th>
             <Th>Enabled</Th>
+            <Th>Listen</Th>
             <Th>Prefix</Th>
             <Th>Target</Th>
             <Th>Transport</Th>
@@ -364,17 +481,56 @@ function goDetail(name: string): void {
           <Tr
             v-for="row in rows"
             :key="row.route.name"
-            class="cursor-pointer"
+            class="cursor-pointer transition-opacity duration-150"
+            :class="[
+              dragFromIndex === row.index ? 'opacity-45' : '',
+              dragOverIndex === row.index && dragFromIndex !== null && dragFromIndex !== row.index
+                ? dragPosition === 'before'
+                  ? 'shadow-[inset_0_2px_0_0_var(--color-accent)]'
+                  : 'shadow-[inset_0_-2px_0_0_var(--color-accent)]'
+                : '',
+            ]"
+            :draggable="handleArmedIndex === row.index && !reordering"
+            @dragstart="onDragStart($event, row.index)"
+            @dragover="onDragOver($event, row.index)"
+            @drop="onDrop($event, row.index)"
+            @dragend="onDragEnd"
             @click="goDetail(row.route.name)"
           >
-            <Td>
-              <RouterLink
-                :to="{ name: 'route-detail', params: { name: row.route.name } }"
-                class="block truncate font-medium text-fg transition-colors duration-150 hover:text-accent"
-                @click.stop
+            <Td @click.stop>
+              <button
+                type="button"
+                class="flex w-full cursor-grab items-center justify-center gap-1 rounded px-1 py-1 font-mono text-xs text-fg-muted transition-colors hover:bg-surface-raised hover:text-fg active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40"
+                :disabled="reordering || (routes?.length ?? 0) <= 1"
+                :aria-label="`Reorder route ${row.route.name} (position ${row.index + 1}; drag or press Alt+Up/Down)`"
+                title="Drag to reorder priority (or Alt+↑ / Alt+↓)"
+                @mousedown="handleArmedIndex = row.index"
+                @mouseup="handleArmedIndex = null"
+                @keydown="onHandleKeydown($event, row.index)"
               >
-                {{ row.route.name }}
-              </RouterLink>
+                <GripVertical class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span class="tabular-nums">{{ row.index + 1 }}</span>
+              </button>
+            </Td>
+            <Td>
+              <div class="flex min-w-0 items-center gap-1.5">
+                <RouterLink
+                  :to="{ name: 'route-detail', params: { name: row.route.name } }"
+                  class="min-w-0 truncate font-medium text-fg transition-colors duration-150 hover:text-accent"
+                  @click.stop
+                >
+                  {{ row.route.name }}
+                </RouterLink>
+                <Tooltip
+                  v-if="row.shadowedByName"
+                  :text="`Unreachable: shadowed by earlier route “${row.shadowedByName}”. Drag above it to take effect.`"
+                >
+                  <AlertTriangle
+                    class="h-3.5 w-3.5 shrink-0 text-warning"
+                    aria-label="Shadowed by an earlier route"
+                  />
+                </Tooltip>
+              </div>
             </Td>
             <Td @click.stop>
               <Switch
@@ -383,6 +539,15 @@ function goDetail(name: string): void {
                 :aria-label="`Toggle route ${row.route.name}`"
                 @update:model-value="(value: boolean) => void toggleEnabled(row.route, value)"
               />
+            </Td>
+            <Td>
+              <span
+                class="block truncate font-mono text-xs"
+                :class="routeListen(row.route) === '*' ? 'text-fg-muted' : 'text-fg'"
+                :title="routeListen(row.route)"
+              >
+                {{ routeListen(row.route) }}
+              </span>
             </Td>
             <Td>
               <span class="block truncate font-mono text-xs text-fg">
@@ -487,7 +652,7 @@ function goDetail(name: string): void {
       title="Delete route"
       :message="
         deleteTarget
-          ? `Delete route “${deleteTarget.name}” (${deleteTarget.prefix} → ${routeDestination(deleteTarget)})? This cannot be undone.`
+          ? `Delete route “${deleteTarget.name}” (${routeListen(deleteTarget)} ${deleteTarget.prefix} → ${routeDestination(deleteTarget)})? This cannot be undone.`
           : ''
       "
       confirm-text="Delete"

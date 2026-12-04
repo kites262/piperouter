@@ -113,6 +113,7 @@ func TestValidateAndBuildRelativeStatic(t *testing.T) {
 			{
 				Name:   "home",
 				Type:   RouteTypeStatic,
+				Listen: "*",
 				Prefix: "/",
 				// Relative — must resolve against the config dir.
 				Static: &StaticOptions{File: fileRel},
@@ -134,7 +135,7 @@ func TestValidateRelativeStaticRejectsWithoutBase(t *testing.T) {
 	c := &Config{
 		Version: SupportedVersion,
 		Routes: []RouteConfig{
-			{Name: "home", Type: RouteTypeStatic, Prefix: "/", Static: &StaticOptions{File: "x.html"}},
+			{Name: "home", Type: RouteTypeStatic, Listen: "*", Prefix: "/", Static: &StaticOptions{File: "x.html"}},
 		},
 	}
 	c.Normalize()

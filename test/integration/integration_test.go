@@ -57,24 +57,25 @@ func TestPrefixMatching(t *testing.T) {
 	}
 }
 
-// TestLongestPrefixWins covers PRD §23.2: with /api and /api/openai
-// configured, /api/openai/models must hit /api/openai.
-func TestLongestPrefixWins(t *testing.T) {
+// TestTopToBottomRouteOrder verifies that route order determines matching
+// priority (first match wins): placing /api/openai above /api routes
+// /api/openai/models to api-openai while /api/other falls through to api.
+func TestTopToBottomRouteOrder(t *testing.T) {
 	upShort := pathEcho(t, "api")
 	upLong := pathEcho(t, "api-openai")
 	ta := startApp(t, baseConfig(
-		route("api", "/api", upShort.URL),
 		route("api-openai", "/api/openai", upLong.URL),
+		route("api", "/api", upShort.URL),
 	))
 	client := newClient(t)
 
 	resp, body := get(t, client, ta.proxyURL()+"/api/openai/models")
 	if resp.StatusCode != http.StatusOK || body != "api-openai:/models" {
-		t.Errorf("GET /api/openai/models: status=%d body=%q, want 200 %q (longest prefix)",
+		t.Errorf("GET /api/openai/models: status=%d body=%q, want 200 %q (first match in order)",
 			resp.StatusCode, body, "api-openai:/models")
 	}
 
-	// The shorter prefix still serves everything else under /api.
+	// The broader route below still serves everything else under /api.
 	resp, body = get(t, client, ta.proxyURL()+"/api/other")
 	if resp.StatusCode != http.StatusOK || body != "api:/other" {
 		t.Errorf("GET /api/other: status=%d body=%q, want 200 %q", resp.StatusCode, body, "api:/other")
@@ -252,6 +253,7 @@ func TestRouteCreateViaAdminAPI(t *testing.T) {
 		"route": map[string]any{
 			"name":    "created",
 			"enabled": true,
+			"listen":  "*",
 			"prefix":  "/created",
 			"options": map[string]any{
 				"target":       upB.URL,
@@ -363,6 +365,88 @@ func TestLogSecurity(t *testing.T) {
 	for _, secret := range []string{secretBearer, secretCookie, secretQuery, "api_key", "leak-check?"} {
 		if strings.Contains(lbody, secret) {
 			t.Errorf("logs endpoint JSON leaks %q", secret)
+		}
+	}
+}
+
+func TestHostListenRoutingAndAccessLogListen(t *testing.T) {
+	upHostPort := pathEcho(t, "hostport")
+	upHost := pathEcho(t, "host")
+	upWild := pathEcho(t, "wild")
+
+	rHostPort := route("coodex-port", "/v1", upHostPort.URL)
+	rHostPort.Listen = "coodex.top:8443"
+	rHost := route("coodex", "/v1", upHost.URL)
+	rHost.Listen = "coodex.top"
+	rWildV1 := route("wild-v1", "/v1", upWild.URL)
+	rWildV1.Listen = "*"
+	rWildFallback := route("wild-sub", "/sub", upWild.URL)
+
+	ta := startApp(t, baseConfig(rHostPort, rHost, rWildV1, rWildFallback))
+	client := newClient(t)
+
+	doWithHost := func(host, path string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, ta.proxyURL()+path, nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Host = host
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Do(%s %s): %v", host, path, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	// Exact listen required: coodex.top:9443 does NOT match "coodex.top:8443"
+	// or "coodex.top", so it falls through to wild-v1 ("*")!
+	if code, body := doWithHost("COODEX.TOP:8443", "/v1/chat"); code != 200 || body != "hostport:/chat" {
+		t.Fatalf("coodex.top:8443 /v1/chat → %d %q, want 200 hostport:/chat", code, body)
+	}
+	if code, body := doWithHost("coodex.top:9443", "/v1/chat"); code != 200 || body != "wild:/chat" {
+		t.Fatalf("coodex.top:9443 /v1/chat → %d %q, want 200 wild:/chat (exact listen requires port match)", code, body)
+	}
+	if code, body := doWithHost("coodex.top", "/v1/chat"); code != 200 || body != "host:/chat" {
+		t.Fatalf("coodex.top /v1/chat → %d %q, want 200 host:/chat", code, body)
+	}
+	if code, body := doWithHost("coodex.top", "/sub/ping"); code != 200 || body != "wild:/ping" {
+		t.Fatalf("coodex.top /sub/ping → %d %q, want 200 wild:/ping (wildcard fallback)", code, body)
+	}
+	if code, body := doWithHost("other.example", "/v1/chat"); code != 200 || body != "wild:/chat" {
+		t.Fatalf("other.example /v1/chat → %d %q, want 200 wild:/chat", code, body)
+	}
+
+	var logs struct {
+		Entries []struct {
+			Route  string `json:"route"`
+			Listen string `json:"listen"`
+			Path   string `json:"path"`
+		} `json:"entries"`
+	}
+	eventually(t, 2*time.Second, "expected 5 logged entries", func() bool {
+		getJSON(t, client, ta.adminURL()+"/api/v1/logs?limit=10", &logs)
+		return len(logs.Entries) >= 5
+	})
+
+	// Entries are newest-first.
+	want := []struct {
+		route  string
+		listen string
+	}{
+		{"wild-v1", "other.example"},
+		{"wild-sub", "coodex.top"},
+		{"coodex", "coodex.top"},
+		{"wild-v1", "coodex.top:9443"},
+		{"coodex-port", "coodex.top:8443"},
+	}
+	for i, w := range want {
+		got := logs.Entries[i]
+		if got.Route != w.route || got.Listen != w.listen {
+			t.Errorf("logs.Entries[%d] = (route=%q, listen=%q), want (route=%q, listen=%q)",
+				i, got.Route, got.Listen, w.route, w.listen)
 		}
 	}
 }

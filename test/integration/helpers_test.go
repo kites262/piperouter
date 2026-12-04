@@ -100,6 +100,7 @@ func baseConfig(routes ...config.RouteConfig) *config.Config {
 func route(name, prefix, target string) config.RouteConfig {
 	return config.RouteConfig{
 		Name:   name,
+		Listen: "*",
 		Prefix: prefix,
 		Proxy:  &config.ProxyOptions{Target: target},
 	}

@@ -33,7 +33,7 @@ func TestDiagnosticsJSONBodyUsesActiveRules(t *testing.T) {
 	snap := buildSnapshot(t, cfg)
 	snap.Table.Routes()[0].Overwrite = overwrite.Compile(cfg.Overwrite, []string{"alias"})
 	res := diagnostics.TestRequest(context.Background(), snap, diagnostics.RequestTest{
-		Path: "/api/chat", Method: "POST", Body: original,
+		Listen: "*", Path: "/api/chat", Method: "POST", Body: original,
 		Headers: map[string]string{"Authorization": "Bearer test", "X-Forwarded-For": "192.0.2.1", "Digest": "old"},
 	})
 	if !res.OK || res.Status != http.StatusNoContent || !res.BodyChanged || res.RequestBody == nil || *res.RequestBody != changed || received != changed {
@@ -52,12 +52,12 @@ func TestDiagnosticsInvalidBodyOrHeadersDoNotContactUpstream(t *testing.T) {
 	snap := buildSnapshot(t, cfg)
 	snap.Table.Routes()[0].Overwrite = overwrite.Compile(cfg.Overwrite, []string{"alias"})
 	for _, request := range []diagnostics.RequestTest{
-		{Path: "/api", Method: "POST", Body: `{"model":`},
-		{Path: "/api", Method: "GET", Body: `{"model":"a"}`},
-		{Path: "/api", Method: "POST", Headers: map[string]string{"Bad Header": "x"}},
-		{Path: "/api", Method: "POST", Headers: map[string]string{"Authorization": "x\r\ny"}},
-		{Path: "/api", Method: "POST", Headers: map[string]string{"Connection": "upgrade"}},
-		{Path: "/api", Method: "POST", Body: `{}`, Headers: map[string]string{"Content-Encoding": "gzip"}},
+		{Listen: "*", Path: "/api", Method: "POST", Body: `{"model":`},
+		{Listen: "*", Path: "/api", Method: "GET", Body: `{"model":"a"}`},
+		{Listen: "*", Path: "/api", Method: "POST", Headers: map[string]string{"Bad Header": "x"}},
+		{Listen: "*", Path: "/api", Method: "POST", Headers: map[string]string{"Authorization": "x\r\ny"}},
+		{Listen: "*", Path: "/api", Method: "POST", Headers: map[string]string{"Connection": "upgrade"}},
+		{Listen: "*", Path: "/api", Method: "POST", Body: `{}`, Headers: map[string]string{"Content-Encoding": "gzip"}},
 	} {
 		res := diagnostics.TestRequest(context.Background(), snap, request)
 		if res.OK || res.ErrorStage != diagnostics.StageResolve {

@@ -81,6 +81,7 @@ func TestLogAccessFields(t *testing.T) {
 	e := AccessEntry{
 		Time:       time.Now(),
 		Route:      "openai",
+		Listen:     "coodex.top:8443",
 		Method:     "POST",
 		Path:       "/openai/v1/chat/completions",
 		Status:     200,
@@ -104,6 +105,7 @@ func TestLogAccessFields(t *testing.T) {
 		"msg":         "access",
 		"level":       "INFO",
 		"route":       "openai",
+		"listen":      "coodex.top:8443",
 		"method":      "POST",
 		"path":        "/openai/v1/chat/completions",
 		"status":      float64(200),

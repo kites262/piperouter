@@ -185,7 +185,7 @@ func Validate(c *Config, baseDir string) error {
 	}
 
 	seenRouteNames := map[string]bool{}
-	seenPrefixes := map[string]bool{}
+	seenListenPrefixMatches := map[[3]string]string{}
 	for i, r := range c.Routes {
 		ref := fmt.Sprintf("routes[%d] (name %q)", i, r.Name)
 
@@ -197,13 +197,23 @@ func Validate(c *Config, baseDir string) error {
 		}
 		seenRouteNames[r.Name] = true
 
+		effListen := r.EffectiveListen()
+		for _, msg := range listenIssues(effListen) {
+			add("%s: %s", ref, msg)
+		}
 		for _, msg := range prefixIssues(r.Prefix) {
 			add("%s: %s", ref, msg)
 		}
-		if seenPrefixes[r.Prefix] {
-			add("%s: duplicate prefix %q", ref, r.Prefix)
+		effMatch := r.EffectiveMatch()
+		lpmKey := [3]string{effListen, r.Prefix, effMatch}
+		if prev, exists := seenListenPrefixMatches[lpmKey]; exists {
+			if effListen == ListenAll {
+				add("%s: duplicate prefix %q (%s) (also used by route %q)", ref, r.Prefix, effMatch, prev)
+			} else {
+				add("%s: duplicate listen %q and prefix %q (%s) (also used by route %q)", ref, effListen, r.Prefix, effMatch, prev)
+			}
 		}
-		seenPrefixes[r.Prefix] = true
+		seenListenPrefixMatches[lpmKey] = r.Name
 
 		switch r.EffectiveMatch() {
 		case MatchPrefix, MatchExact:

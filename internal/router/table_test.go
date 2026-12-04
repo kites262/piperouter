@@ -12,6 +12,7 @@ func boolp(b bool) *bool { return &b }
 func route(name, prefix, target string) config.RouteConfig {
 	return config.RouteConfig{
 		Name:   name,
+		Listen: "*",
 		Prefix: prefix,
 		Proxy: &config.ProxyOptions{
 			Target:    target,
@@ -67,60 +68,55 @@ func TestMatchBoundary(t *testing.T) {
 	}
 }
 
-// PRD §23.2 / §7.3: longest prefix wins, YAML declaration order irrelevant.
-func TestMatchLongestPrefix(t *testing.T) {
-	prefixes := map[string]string{
-		"api":           "/api",
-		"api-openai":    "/api/openai",
-		"api-openai-v1": "/api/openai/v1",
-	}
-	perms := [][]string{
-		{"api", "api-openai", "api-openai-v1"},
-		{"api", "api-openai-v1", "api-openai"},
-		{"api-openai", "api", "api-openai-v1"},
-		{"api-openai", "api-openai-v1", "api"},
-		{"api-openai-v1", "api", "api-openai"},
-		{"api-openai-v1", "api-openai", "api"},
-	}
-	tests := []struct {
+// Top-to-bottom route order determines priority: the first matching route wins.
+func TestMatchTopToBottomOrder(t *testing.T) {
+	// Specific prefix above broader prefix → specific wins on deeper paths,
+	// broader catches the rest.
+	tblSpecificFirst := mustTable(t,
+		route("api-openai-v1", "/api/openai/v1", "https://upstream.example"),
+		route("api-openai", "/api/openai", "https://upstream.example"),
+		route("api", "/api", "https://upstream.example"),
+	)
+	for _, tc := range []struct {
 		path string
-		want string // route name, "" for no match
+		want string
 	}{
 		{"/api/openai/v1/models", "api-openai-v1"},
 		{"/api/openai/v1", "api-openai-v1"},
 		{"/api/openai/models", "api-openai"},
 		{"/api/openai", "api-openai"},
-		{"/api/openai2", "api"}, // boundary: does not reach the longer routes
+		{"/api/openai2", "api"},
 		{"/api/other", "api"},
 		{"/api", "api"},
 		{"/apix", ""},
 		{"/", ""},
+	} {
+		got := tblSpecificFirst.Match(tc.path)
+		gotName := ""
+		if got != nil {
+			gotName = got.Name
+		}
+		if gotName != tc.want {
+			t.Errorf("specific-first: Match(%q) = %q, want %q", tc.path, gotName, tc.want)
+		}
 	}
-	for _, perm := range perms {
-		var routes []config.RouteConfig
-		for _, n := range perm {
-			routes = append(routes, route(n, prefixes[n], "https://upstream.example"))
-		}
-		tbl := mustTable(t, routes...)
-		for _, tc := range tests {
-			got := tbl.Match(tc.path)
-			gotName := ""
-			if got != nil {
-				gotName = got.Name
-			}
-			if gotName != tc.want {
-				t.Errorf("order %v: Match(%q) = %q, want %q",
-					perm, tc.path, gotName, tc.want)
-			}
-		}
+
+	// Broader prefix placed ABOVE specific prefix → broader route matches first!
+	tblBroadFirst := mustTable(t,
+		route("api", "/api", "https://upstream.example"),
+		route("api-openai", "/api/openai", "https://upstream.example"),
+	)
+	if got := tblBroadFirst.Match("/api/openai/models"); got == nil || got.Name != "api" {
+		t.Fatalf("broad-first: Match(/api/openai/models) = %v, want api (first match wins)", got)
 	}
 }
 
-// PRD §7.2: root prefix "/" matches everything, but longer prefixes win.
-func TestMatchRoot(t *testing.T) {
+// Root catch-all placed AFTER more specific routes serves unclaimed paths
+// while earlier routes win on their prefixes.
+func TestMatchRootCatchAllAfterSpecific(t *testing.T) {
 	tbl := mustTable(t,
-		route("catchall", "/", "https://fallback.example"),
 		route("openai", "/openai", "https://api.example.com/v1"),
+		route("catchall", "/", "https://fallback.example"),
 	)
 	tests := []struct {
 		path string
@@ -246,6 +242,7 @@ func TestBuildTableSkipsDisabled(t *testing.T) {
 func TestBuildTableFields(t *testing.T) {
 	rc := config.RouteConfig{
 		Name:   "openai",
+		Listen: "*",
 		Prefix: "/openai",
 		Proxy: &config.ProxyOptions{
 			Target:      "https://api.example.com:8443/v1",
@@ -326,5 +323,67 @@ func TestEmptyTable(t *testing.T) {
 	}
 	if got := tbl.Routes(); len(got) != 0 {
 		t.Errorf("Routes() on empty table has %d entries", len(got))
+	}
+}
+
+func routeListen(name, listen, prefix, target string) config.RouteConfig {
+	rc := route(name, prefix, target)
+	rc.Listen = listen
+	return rc
+}
+
+func TestMatchHostExactListenAndTopToBottomOrder(t *testing.T) {
+	// Order mirrors production:
+	// 1. wildcard API routes first (* /v1, * /subhub)
+	// 2. coodex.top:8443 /v1 (specific port)
+	// 3. r8.ink /only (exact)
+	// 4. default * / (exact landing page)
+	// 5. r8.ink / (prefix catch-all for r8.ink only)
+	wildSub := routeListen("wild-subhub", "*", "/subhub", "https://wild.example/subhub")
+	coodexPort := routeListen("coodex-port", "coodex.top:8443", "/v1", "https://coodex-8443.example/v1")
+	wildV1 := routeListen("wild-v1", "*", "/v1", "https://wild.example/v1")
+	r8Exact := routeListen("r8-exact", "r8.ink", "/only", "https://r8-only.example")
+	r8Exact.Match = config.MatchExact
+	r8Root := routeListen("r8-root", "r8.ink", "/", "https://r8.example")
+	defaultLanding := routeListen("default", "*", "/", "https://landing.example")
+	defaultLanding.Match = config.MatchExact
+
+	tbl := mustTable(t, wildSub, coodexPort, wildV1, r8Exact, r8Root, defaultLanding)
+
+	tests := []struct {
+		host       string
+		path       string
+		wantRoute  string
+		wantListen string
+	}{
+		// Earlier wildcard "* /v1" matches r8.ink/v1/models BEFORE later "r8.ink /"!
+		{"r8.ink", "/v1/models", "wild-v1", "r8.ink"},
+		// r8.ink /only hits r8-exact; r8.ink /explore hits r8-root; r8.ink / hits r8-root (placed above default).
+		{"R8.INK.", "/only", "r8-exact", "r8.ink"},
+		{"r8.ink", "/explore", "r8-root", "r8.ink"},
+		{"r8.ink", "/", "r8-root", "r8.ink"},
+		// Exact listen required: r8.ink:443 does NOT match listen "r8.ink"!
+		// So r8.ink:443 / falls through r8-root to default (* / exact), and /explore is 404.
+		{"r8.ink:443", "/", "default", "r8.ink:443"},
+		{"r8.ink:443", "/explore", "", "r8.ink:443"},
+		// coodex.top:8443 /v1 hits coodex-port (placed above wild-v1); coodex.top:9443 /v1 hits wild-v1.
+		{"COODEX.TOP.:8443", "/v1/models", "coodex-port", "coodex.top:8443"},
+		{"coodex.top:9443", "/v1/models", "wild-v1", "coodex.top:9443"},
+		// coodex.top / skips r8-root (listen mismatch) and hits default (* / exact); /unknown is 404.
+		{"coodex.top", "/", "default", "coodex.top"},
+		{"coodex.top", "/unknown", "", "coodex.top"},
+		{"", "/v1/models", "wild-v1", "*"},
+	}
+
+	for _, tc := range tests {
+		got, gotListen := tbl.MatchHost(tc.host, tc.path)
+		gotName := ""
+		if got != nil {
+			gotName = got.Name
+		}
+		if gotName != tc.wantRoute || gotListen != tc.wantListen {
+			t.Errorf("MatchHost(%q, %q) = (%q, %q), want (%q, %q)",
+				tc.host, tc.path, gotName, gotListen, tc.wantRoute, tc.wantListen)
+		}
 	}
 }

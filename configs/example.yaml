@@ -88,15 +88,17 @@ overwrite:
         op: set
         value: gpt-6.1-sol-1
 
-# Prefix routes (PRD §5.1). Longest matching prefix wins; matching is
-# path-boundary aware (/openai matches /openai and /openai/..., never
-# /openai2). Targets must be absolute http/https URLs without query,
+# Ordered routes (PRD §5.1). Evaluated strictly from top to bottom (first
+# matching enabled route wins); place specific prefixes/hosts above catch-alls.
+# Matching is path-boundary aware (/openai matches /openai and /openai/...,
+# never /openai2). Targets must be absolute http/https URLs without query,
 # fragment or userinfo.
 routes:
   # /openai/chat/completions → https://api.openai.com/v1/chat/completions
-  # (strip_prefix: true removes /openai before joining with the target path)
+  # (listen: "*" matches any inbound Host; non-"*" values require an exact Host match.)
   - name: openai
     enabled: true
+    listen: "*"
     prefix: /openai
     options:
       target: https://api.openai.com/v1
@@ -111,6 +113,7 @@ routes:
   # /github/repos/... → https://api.github.com/repos/... via direct egress.
   - name: github
     enabled: true
+    listen: "*"
     prefix: /github
     options:
       target: https://api.github.com

@@ -33,7 +33,7 @@ Request ─▶ Match prefix ─▶ Rewrite path ─▶ Pick transport ─▶ For
 
 | | |
 | --- | --- |
-| 🎯 **Prefix routing** | Longest-prefix match on segment boundaries — `/openai` matches `/openai/models`, never `/openai2`. Order in the file never matters. |
+| 🎯 **Ordered host + prefix routing** | Top-to-bottom first-match evaluation with drag-to-reorder in the WebUI: exact `listen` (`host[:port]` or `*` wildcard) + segment-boundary `prefix` (`/openai` matches `/openai/models`, never `/openai2`). |
 | ✂️ **Path rewrite** | Strip or keep the matched prefix, join with the target path. Query strings and percent-encoding (`%2F`, spaces) pass through byte-for-byte. |
 | 🔀 **Per-route egress** | Send each route out `direct`, through an `http` proxy (CONNECT for HTTPS), or over `socks5` — with pooled, reused connections. |
 | 🌊 **Streaming first** | Responses, including SSE, stream immediately; WebSocket upgrades are preserved. Requests stream unless an enabled Overwrite rule requires bounded JSON buffering. |
@@ -83,6 +83,7 @@ transports:
 
 routes:
   - name: openai
+    listen: "*"
     prefix: /openai
     options:
       target: https://api.openai.com/v1
@@ -90,6 +91,7 @@ routes:
       transport: jp-proxy      # this route goes out through the HTTP proxy
 
   - name: github
+    listen: "*"
     prefix: /github
     options:
       target: https://api.github.com   # transport defaults to built-in "direct"

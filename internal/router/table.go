@@ -1,7 +1,7 @@
-// Package router implements the PipeRouter route table: longest-prefix
-// path matching on segment boundaries (or exact-path matching per route)
-// and escaped-path rewrite (PRD §7, §8, §23.1–23.3). Static routes serve
-// a single local file and do not participate in URL rewrite.
+// Package router implements the PipeRouter route table: top-to-bottom
+// ordered first-match evaluation on exact inbound listen + path-segment
+// boundary prefix (or exact path), and escaped-path rewrite. Static routes
+// serve a single local file and do not participate in URL rewrite.
 package router
 
 import (
@@ -14,7 +14,7 @@ import (
 	"github.com/kites262/piperouter/internal/overwrite"
 )
 
-// Route is one compiled prefix→backend mapping.
+// Route is one compiled listen+prefix→backend mapping.
 //
 // For Type == config.RouteTypeProxy, Target is non-nil and TransportName
 // names the egress pool entry. For Type == config.RouteTypeStatic, File is
@@ -25,6 +25,7 @@ import (
 type Route struct {
 	Name                string
 	Type                string // config.RouteTypeProxy | config.RouteTypeStatic
+	Listen              string // canonical: "*" or lowercase host[:port]
 	Prefix              string // validated: "/" or no trailing slash
 	PrefixSlash         string // Prefix + "/"; empty for Exact or root "/"
 	Exact               bool   // match only path == Prefix (config "match: exact")
@@ -40,14 +41,16 @@ type Route struct {
 // IsStatic reports whether this route serves a local file.
 func (r *Route) IsStatic() bool { return r != nil && r.Type == config.RouteTypeStatic }
 
-// Table is an immutable set of enabled routes supporting longest-prefix
-// matching. Build a new Table on every config swap; never mutate one.
+// Table is an immutable set of enabled routes evaluated strictly in
+// configuration order (top-to-bottom, first match wins). Build a new Table
+// on every config swap; never mutate one.
 type Table struct {
-	byLength []*Route // longest prefix first (ties broken by prefix), for Match
-	byName   []*Route // sorted by name, for Routes
+	ordered []*Route // enabled routes in exact configuration order, for MatchHost
+	byName  []*Route // sorted by name, for Routes
 }
 
-// BuildTable compiles the enabled routes of a validated configuration.
+// BuildTable compiles the enabled routes of a validated configuration,
+// preserving their declaration order for top-to-bottom matching.
 // Disabled routes are skipped. The input is assumed to be pre-validated;
 // an unparsable proxy target is a programming error and returns an error.
 //
@@ -61,9 +64,14 @@ func BuildTable(routes []config.RouteConfig, baseDir string) (*Table, error) {
 		if !rc.IsEnabled() {
 			continue
 		}
+		listen := rc.EffectiveListen()
+		if listen == "" {
+			return nil, fmt.Errorf("route %q: listen is required", rc.Name)
+		}
 		r := &Route{
 			Name:                rc.Name,
 			Type:                rc.EffectiveType(),
+			Listen:              listen,
 			Prefix:              rc.Prefix,
 			Exact:               rc.MatchesExactly(),
 			StripPrefix:         rc.StripsPrefix(),
@@ -96,47 +104,62 @@ func BuildTable(routes []config.RouteConfig, baseDir string) (*Table, error) {
 			r.Target = target
 			r.TargetBase = strings.TrimSuffix(target.EscapedPath(), "/")
 		}
-		t.byLength = append(t.byLength, r)
+		t.ordered = append(t.ordered, r)
 		t.byName = append(t.byName, r)
 	}
-	sort.Slice(t.byLength, func(i, j int) bool {
-		a, b := t.byLength[i], t.byLength[j]
-		if len(a.Prefix) != len(b.Prefix) {
-			return len(a.Prefix) > len(b.Prefix)
-		}
-		return a.Prefix < b.Prefix
-	})
 	sort.Slice(t.byName, func(i, j int) bool {
 		return t.byName[i].Name < t.byName[j].Name
 	})
 	return t, nil
 }
 
-// Match returns the route with the longest prefix matching escapedPath
-// on a path-segment boundary, or nil if none matches (PRD §7.2, §7.3).
-// The input must be r.URL.EscapedPath(); matching never decodes.
-//
-// A prefix route matches iff path == prefix or path starts with prefix+"/";
-// the root prefix "/" matches every path. An exact route (match: exact)
-// matches iff path == prefix — paths below it fall through to the remaining
-// routes. Declaration order is irrelevant.
+// Match returns the first enabled route matching an empty-Host request on
+// escapedPath (so only listen == "*" routes match), or nil if none matches.
+// Prefer MatchHost when an inbound Host header is available.
 func (t *Table) Match(escapedPath string) *Route {
-	for _, r := range t.byLength {
+	route, _ := t.MatchHost("", escapedPath)
+	return route
+}
+
+// MatchHost resolves an inbound request with Host header reqHost and
+// r.URL.EscapedPath() escapedPath, returning the first enabled Route in
+// configuration order whose Listen and Prefix/Match conditions both hold,
+// together with the computed canonical listen value for the request
+// (normalized inbound host[:port], or "*" when reqHost is empty).
+//
+// Matching rules (evaluated strictly top-to-bottom; first match wins):
+//  1. Listen condition:
+//     - route.Listen == "*" matches any inbound Host;
+//     - otherwise route.Listen must equal the normalized inbound Host
+//       EXACTLY (e.g. "r8.ink" matches only "r8.ink", and "r8.ink:8443"
+//       matches only "r8.ink:8443").
+//  2. Path condition:
+//     - Exact (match: exact): escapedPath == route.Prefix;
+//     - Prefix (match: prefix): route.Prefix == "/" or
+//       escapedPath == route.Prefix or strings.HasPrefix(escapedPath, route.Prefix+"/").
+func (t *Table) MatchHost(reqHost, escapedPath string) (route *Route, listen string) {
+	norm := config.NormalizeRequestHost(reqHost)
+	if norm == "" {
+		listen = config.ListenAll
+	} else {
+		listen = norm
+	}
+
+	for _, r := range t.ordered {
+		if r.Listen != config.ListenAll && (norm == "" || r.Listen != norm) {
+			continue
+		}
 		if r.Exact {
 			if escapedPath == r.Prefix {
-				return r
+				return r, listen
 			}
 			continue
 		}
-		if r.Prefix == "/" {
-			return r
-		}
-		// PrefixSlash is precomputed (Prefix + "/") — no per-request concat.
-		if escapedPath == r.Prefix || strings.HasPrefix(escapedPath, r.PrefixSlash) {
-			return r
+		if r.Prefix == "/" || escapedPath == r.Prefix || strings.HasPrefix(escapedPath, r.PrefixSlash) {
+			return r, listen
 		}
 	}
-	return nil
+	return nil, listen
 }
 
 // Routes returns the enabled routes in stable order (sorted by name).

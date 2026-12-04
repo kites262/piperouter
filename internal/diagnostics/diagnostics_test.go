@@ -43,7 +43,7 @@ func buildSnapshot(t *testing.T, cfg *config.Config) *runtime.Snapshot {
 
 func route(name, prefix, target string, enabled bool) config.RouteConfig {
 	e := enabled
-	return config.RouteConfig{Name: name, Enabled: &e, Prefix: prefix, Proxy: &config.ProxyOptions{Target: target}}
+	return config.RouteConfig{Name: name, Enabled: &e, Listen: "*", Prefix: prefix, Proxy: &config.ProxyOptions{Target: target}}
 }
 
 func TestTestRoute_Success(t *testing.T) {
@@ -198,24 +198,24 @@ func TestTestRequest_MatchAndRewrite(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	// Longer prefix wins; strip_prefix true → /api/v1/models → /models on target.
+	// Earlier matching route in top-to-bottom order wins; strip_prefix true → /api/v1/models → /models on target.
 	trueVal := true
 	snap := buildSnapshot(t, &config.Config{
 		Routes: []config.RouteConfig{
-			{Name: "short", Enabled: &trueVal, Prefix: "/api",
-				Proxy: &config.ProxyOptions{Target: upstream.URL + "/short", StripPrefix: &trueVal}},
-			{Name: "long", Enabled: &trueVal, Prefix: "/api/v1",
+			{Name: "long", Enabled: &trueVal, Listen: "*", Prefix: "/api/v1",
 				Proxy: &config.ProxyOptions{Target: upstream.URL + "/v1base", StripPrefix: &trueVal}},
+			{Name: "short", Enabled: &trueVal, Listen: "*", Prefix: "/api",
+				Proxy: &config.ProxyOptions{Target: upstream.URL + "/short", StripPrefix: &trueVal}},
 		},
 	})
 
 	res := diagnostics.TestRequest(context.Background(), snap,
-		diagnostics.RequestTest{Path: "/api/v1/models", Method: "GET"})
+		diagnostics.RequestTest{Listen: "*", Path: "/api/v1/models", Method: "GET"})
 	if !res.OK {
 		t.Fatalf("OK = false: stage=%q error=%q", res.ErrorStage, res.Error)
 	}
 	if res.Route != "long" {
-		t.Errorf("Route = %q, want long (longest-prefix match)", res.Route)
+		t.Errorf("Route = %q, want long (first-match in route order)", res.Route)
 	}
 	if want := upstream.URL + "/v1base/models"; res.TargetURL != want {
 		t.Errorf("TargetURL = %q, want %q", res.TargetURL, want)
@@ -234,7 +234,7 @@ func TestTestRequest_NoMatch(t *testing.T) {
 	})
 
 	res := diagnostics.TestRequest(context.Background(), snap,
-		diagnostics.RequestTest{Path: "/other/path"})
+		diagnostics.RequestTest{Listen: "*", Path: "/other/path"})
 	if res.OK || res.ErrorStage != diagnostics.StageResolve {
 		t.Fatalf("result = %+v, want resolve failure", res)
 	}
@@ -255,9 +255,10 @@ func TestTestRequest_ResolveFailures(t *testing.T) {
 		req     diagnostics.RequestTest
 		errPart string
 	}{
-		{"relative path", diagnostics.RequestTest{Path: "models"}, "start with"},
-		{"bad escape", diagnostics.RequestTest{Path: "/%zz"}, "percent escape"},
-		{"bad method", diagnostics.RequestTest{Path: "/", Method: "DELETE"}, "unsupported method"},
+		{"missing listen", diagnostics.RequestTest{Path: "/r"}, "listen is required"},
+		{"relative path", diagnostics.RequestTest{Listen: "*", Path: "models"}, "start with"},
+		{"bad escape", diagnostics.RequestTest{Listen: "*", Path: "/%zz"}, "percent escape"},
+		{"bad method", diagnostics.RequestTest{Listen: "*", Path: "/", Method: "DELETE"}, "unsupported method"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -462,6 +463,62 @@ func TestErrorsRedactProxyURL(t *testing.T) {
 	}
 	if strings.Contains(res.Error, proxyAddr) {
 		t.Errorf("Error %q leaks the proxy address %q", res.Error, proxyAddr)
+	}
+}
+
+func TestTestRequest_ListenPriorityAndFallback(t *testing.T) {
+	upHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upHost.Close()
+	upWild := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer upWild.Close()
+
+	trueVal := true
+	snap := buildSnapshot(t, &config.Config{
+		Routes: []config.RouteConfig{
+			{Name: "host-api", Enabled: &trueVal, Listen: "coodex.top", Prefix: "/v1",
+				Proxy: &config.ProxyOptions{Target: upHost.URL}},
+			{Name: "wild-api", Enabled: &trueVal, Listen: "*", Prefix: "/v1",
+				Proxy: &config.ProxyOptions{Target: upWild.URL}},
+			{Name: "wild-sub", Enabled: &trueVal, Listen: "*", Prefix: "/subhub",
+				Proxy: &config.ProxyOptions{Target: upWild.URL}},
+		},
+	})
+
+	// Matching host hits host-api.
+	res := diagnostics.TestRequest(context.Background(), snap,
+		diagnostics.RequestTest{Listen: "COODEX.TOP", Path: "/v1/models"})
+	if !res.OK || res.Route != "host-api" || res.Listen != "coodex.top" || res.Status != http.StatusOK {
+		t.Fatalf("host match got %+v, want OK route=host-api listen=coodex.top status=200", res)
+	}
+
+	// Exact listen required: coodex.top:8443 does not match listen "coodex.top",
+	// so /subhub falls through to wild-sub ("*").
+	res = diagnostics.TestRequest(context.Background(), snap,
+		diagnostics.RequestTest{Listen: "coodex.top:8443", Path: "/subhub"})
+	if !res.OK || res.Route != "wild-sub" || res.Listen != "coodex.top:8443" || res.Status != http.StatusCreated {
+		t.Fatalf("wildcard fallback got %+v, want OK route=wild-sub listen=coodex.top:8443 status=201", res)
+	}
+	// And coodex.top:8443 /v1/models skips host-api ("coodex.top") and matches wild-api ("*")!
+	res = diagnostics.TestRequest(context.Background(), snap,
+		diagnostics.RequestTest{Listen: "coodex.top:8443", Path: "/v1/models"})
+	if !res.OK || res.Route != "wild-api" || res.Listen != "coodex.top:8443" || res.Status != http.StatusCreated {
+		t.Fatalf("exact listen port mismatch got %+v, want wild-api", res)
+	}
+
+	// Explicit "*" listen probes wildcard "*"; empty listen is rejected.
+	res = diagnostics.TestRequest(context.Background(), snap,
+		diagnostics.RequestTest{Listen: "*", Path: "/v1/models"})
+	if !res.OK || res.Route != "wild-api" || res.Listen != "*" {
+		t.Fatalf("wildcard listen got %+v, want OK route=wild-api listen=*", res)
+	}
+	res = diagnostics.TestRequest(context.Background(), snap,
+		diagnostics.RequestTest{Path: "/v1/models"})
+	if res.OK || res.ErrorStage != diagnostics.StageResolve {
+		t.Fatalf("empty listen got %+v, want resolve failure", res)
 	}
 }
 

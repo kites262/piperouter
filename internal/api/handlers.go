@@ -97,6 +97,16 @@ type routeUpsertRequest struct {
 	Route    *config.RouteConfig `json:"route"`
 }
 
+type routeReorderRequest struct {
+	Revision string   `json:"revision"`
+	Names    []string `json:"names"`
+}
+
+type routeReorderResponse struct {
+	Revision string               `json:"revision"`
+	Routes   []config.RouteConfig `json:"routes"`
+}
+
 type transportUpsertRequest struct {
 	Revision  string                  `json:"revision"`
 	Transport *config.TransportConfig `json:"transport"`
@@ -230,7 +240,12 @@ func (s *server) handleRouteCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next, ok := s.applyUpdate(w, req.Revision, func(cfg *config.Config) error {
-		cfg.Routes = append(cfg.Routes, *req.Route) // duplicates → validation_failed
+		// Prepend new routes at the top so newly created rules take highest
+		// matching priority by default.
+		reordered := make([]config.RouteConfig, 0, len(cfg.Routes)+1)
+		reordered = append(reordered, *req.Route)
+		reordered = append(reordered, cfg.Routes...)
+		cfg.Routes = reordered // duplicates → validation_failed
 		return nil
 	})
 	if !ok {
@@ -242,6 +257,61 @@ func (s *server) handleRouteCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, routeEnvelope{Revision: next.Revision, Route: next.Config.Routes[idx]})
+}
+
+func (s *server) handleRouteReorder(w http.ResponseWriter, r *http.Request) {
+	var req routeReorderRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Names == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "missing names")
+		return
+	}
+	next, ok := s.applyUpdate(w, req.Revision, func(cfg *config.Config) error {
+		if len(req.Names) != len(cfg.Routes) {
+			return &mutationError{
+				http.StatusBadRequest,
+				"validation_failed",
+				"names must list every configured route exactly once",
+			}
+		}
+		byName := make(map[string]config.RouteConfig, len(cfg.Routes))
+		for _, rt := range cfg.Routes {
+			byName[rt.Name] = rt
+		}
+		seen := make(map[string]bool, len(req.Names))
+		reordered := make([]config.RouteConfig, 0, len(cfg.Routes))
+		for _, n := range req.Names {
+			if seen[n] {
+				return &mutationError{
+					http.StatusBadRequest,
+					"validation_failed",
+					"duplicate route name " + strconv.Quote(n) + " in reorder request",
+				}
+			}
+			rt, exists := byName[n]
+			if !exists {
+				return &mutationError{
+					http.StatusBadRequest,
+					"validation_failed",
+					"unknown route name " + strconv.Quote(n) + " in reorder request",
+				}
+			}
+			seen[n] = true
+			reordered = append(reordered, rt)
+		}
+		cfg.Routes = reordered
+		return nil
+	})
+	if !ok {
+		return
+	}
+	routes := next.Config.Routes
+	if routes == nil {
+		routes = []config.RouteConfig{}
+	}
+	writeJSON(w, http.StatusOK, routeReorderResponse{Revision: next.Revision, Routes: routes})
 }
 
 func (s *server) handleRouteUpdate(w http.ResponseWriter, r *http.Request) {
@@ -562,6 +632,17 @@ func (s *server) handleDiagnosticsRequest(w http.ResponseWriter, r *http.Request
 	if req.Path != "" && !strings.HasPrefix(req.Path, "/") {
 		writeError(w, http.StatusBadRequest, "invalid_request", `path must be empty or start with "/"`)
 		return
+	}
+	listen := strings.TrimSpace(req.Listen)
+	if listen == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", `missing listen (use "*" or host[:port])`)
+		return
+	}
+	if listen != config.ListenAll {
+		if strings.ContainsAny(listen, "/?#@ \t\r\n") || strings.Contains(listen, "://") {
+			writeError(w, http.StatusBadRequest, "invalid_request", `listen must be "*" or host[:port]`)
+			return
+		}
 	}
 	if !diagnostics.AllowedMethod(req.Method) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "method must be GET, HEAD or POST")

@@ -28,10 +28,12 @@ transports:
     url: http://127.0.0.1:18080
 routes:
   - name: alpha
+    listen: "*"
     prefix: /alpha
     options:
       target: https://alpha.example.com
   - name: beta
+    listen: "*"
     prefix: /beta
     options:
       target: https://beta.example.com/v1
@@ -384,7 +386,7 @@ func TestRouteCRUD(t *testing.T) {
 	resp, body = env.do(t, "POST", "/api/v1/routes", map[string]any{
 		"revision": rev,
 		"route": map[string]any{
-			"name": "gamma", "prefix": "/gamma",
+			"name": "gamma", "listen": "*", "prefix": "/gamma",
 			"options": map[string]any{"target": "https://g.example.com"},
 		},
 	})
@@ -403,14 +405,49 @@ func TestRouteCRUD(t *testing.T) {
 		t.Errorf("created route not normalized: %+v", created.Route)
 	}
 	onDisk := loadFile(t, env.cfgPath)
-	if len(onDisk.Routes) != 3 || onDisk.Routes[2].Name != "gamma" {
-		t.Errorf("file not rewritten with gamma: %+v", onDisk.Routes)
+	if len(onDisk.Routes) != 3 || onDisk.Routes[0].Name != "gamma" {
+		t.Errorf("file not rewritten with gamma prepended at index 0: %+v", onDisk.Routes)
 	}
+
+	// Reorder routes via PUT /api/v1/routes-order.
+	resp, body = env.do(t, "PUT", "/api/v1/routes-order", map[string]any{
+		"revision": env.manager.Current().Revision,
+		"names":    []string{"beta", "alpha", "gamma"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reorder = %d (%s)", resp.StatusCode, body)
+	}
+	var reordered struct {
+		Revision string               `json:"revision"`
+		Routes   []config.RouteConfig `json:"routes"`
+	}
+	mustJSON(t, body, &reordered)
+	if len(reordered.Routes) != 3 || reordered.Routes[0].Name != "beta" || reordered.Routes[1].Name != "alpha" || reordered.Routes[2].Name != "gamma" {
+		t.Fatalf("reordered routes = %+v", reordered.Routes)
+	}
+	// Invalid reorder payloads → 400 validation_failed.
+	for _, badNames := range [][]string{
+		{"beta", "alpha"},
+		{"beta", "alpha", "alpha"},
+		{"beta", "alpha", "ghost"},
+	} {
+		resp, body = env.do(t, "PUT", "/api/v1/routes-order", map[string]any{"names": badNames})
+		assertError(t, resp, body, http.StatusBadRequest, "validation_failed")
+	}
+
+	// Missing listen → validation_failed (API sets no default for listen).
+	resp, body = env.do(t, "POST", "/api/v1/routes", map[string]any{
+		"route": map[string]any{
+			"name": "nolisten", "prefix": "/nolisten",
+			"options": map[string]any{"target": "https://d.example.com"},
+		},
+	})
+	assertError(t, resp, body, http.StatusBadRequest, "validation_failed")
 
 	// Duplicate name → validation_failed.
 	resp, body = env.do(t, "POST", "/api/v1/routes", map[string]any{
 		"route": map[string]any{
-			"name": "alpha", "prefix": "/dup",
+			"name": "alpha", "listen": "*", "prefix": "/dup",
 			"options": map[string]any{"target": "https://d.example.com"},
 		},
 	})
@@ -423,7 +460,7 @@ func TestRouteCRUD(t *testing.T) {
 	resp, body = env.do(t, "POST", "/api/v1/routes", map[string]any{
 		"revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
 		"route": map[string]any{
-			"name": "delta", "prefix": "/delta",
+			"name": "delta", "listen": "*", "prefix": "/delta",
 			"options": map[string]any{"target": "https://d.example.com"},
 		},
 	})
@@ -432,7 +469,7 @@ func TestRouteCRUD(t *testing.T) {
 	// PUT: name mismatch → validation_failed.
 	resp, body = env.do(t, "PUT", "/api/v1/routes/gamma", map[string]any{
 		"route": map[string]any{
-			"name": "other", "prefix": "/gamma",
+			"name": "other", "listen": "*", "prefix": "/gamma",
 			"options": map[string]any{"target": "https://g.example.com"},
 		},
 	})
@@ -442,7 +479,7 @@ func TestRouteCRUD(t *testing.T) {
 	resp, body = env.do(t, "PUT", "/api/v1/routes/gamma", map[string]any{
 		"revision": env.manager.Current().Revision,
 		"route": map[string]any{
-			"name": "gamma", "prefix": "/gamma",
+			"name": "gamma", "listen": "*", "prefix": "/gamma",
 			"options": map[string]any{"target": "https://g2.example.com"},
 		},
 	})
@@ -465,7 +502,7 @@ func TestRouteCRUD(t *testing.T) {
 	// PUT unknown → 404.
 	resp, body = env.do(t, "PUT", "/api/v1/routes/ghost", map[string]any{
 		"route": map[string]any{
-			"name": "ghost", "prefix": "/ghost",
+			"name": "ghost", "listen": "*", "prefix": "/ghost",
 			"options": map[string]any{"target": "https://x.example.com"},
 		},
 	})
@@ -608,7 +645,7 @@ func TestOriginCheck(t *testing.T) {
 	newRoute := func(name string) map[string]any {
 		return map[string]any{
 			"route": map[string]any{
-				"name": name, "prefix": "/" + name,
+				"name": name, "listen": "*", "prefix": "/" + name,
 				"options": map[string]any{"target": "https://o.example.com"},
 			},
 		}
@@ -706,7 +743,7 @@ func TestMetricsEndpoints(t *testing.T) {
 	// Configured but disabled → no metric series, still 200 with zeroes.
 	resp, body = env.do(t, "POST", "/api/v1/routes", map[string]any{
 		"route": map[string]any{
-			"name": "off", "prefix": "/off", "enabled": false,
+			"name": "off", "listen": "*", "prefix": "/off", "enabled": false,
 			"options": map[string]any{"target": "https://off.example.com"},
 		},
 	})
@@ -938,8 +975,8 @@ func TestDiagnosticsEndpoints(t *testing.T) {
 
 	env := newTestEnv(t)
 	for _, route := range []map[string]any{
-		{"name": "up", "prefix": "/up", "options": map[string]any{"target": upstream.URL}},
-		{"name": "down", "prefix": "/down", "enabled": false, "options": map[string]any{"target": upstream.URL}},
+		{"name": "up", "listen": "*", "prefix": "/up", "options": map[string]any{"target": upstream.URL}},
+		{"name": "down", "listen": "*", "prefix": "/down", "enabled": false, "options": map[string]any{"target": upstream.URL}},
 	} {
 		resp, body := env.do(t, "POST", "/api/v1/routes", map[string]any{"route": route})
 		if resp.StatusCode != http.StatusCreated {
@@ -961,7 +998,7 @@ func TestDiagnosticsEndpoints(t *testing.T) {
 
 	// Request probe: path match like the data plane, then real pipeline.
 	resp, body := env.do(t, "POST", "/api/v1/diagnostics/request",
-		map[string]any{"path": "/up/ping", "method": "GET"})
+		map[string]any{"listen": "*", "path": "/up/ping", "method": "GET"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("diag request = %d (%s)", resp.StatusCode, body)
 	}
@@ -972,7 +1009,7 @@ func TestDiagnosticsEndpoints(t *testing.T) {
 
 	// No matching route → 200 with resolve failure (not HTTP 404).
 	resp, body = env.do(t, "POST", "/api/v1/diagnostics/request",
-		map[string]any{"path": "/nomatch"})
+		map[string]any{"listen": "*", "path": "/nomatch"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("diag request nomatch = %d (%s)", resp.StatusCode, body)
 	}
@@ -981,12 +1018,15 @@ func TestDiagnosticsEndpoints(t *testing.T) {
 		t.Errorf("diag request nomatch = %+v, want resolve failure", res)
 	}
 
-	// Invalid path/method → 400.
+	// Missing listen / invalid path / invalid method → 400.
 	resp, body = env.do(t, "POST", "/api/v1/diagnostics/request",
-		map[string]any{"path": "relative", "method": "GET"})
+		map[string]any{"path": "/up/ping", "method": "GET"})
 	assertError(t, resp, body, http.StatusBadRequest, "invalid_request")
 	resp, body = env.do(t, "POST", "/api/v1/diagnostics/request",
-		map[string]any{"path": "/", "method": "TRACE"})
+		map[string]any{"listen": "*", "path": "relative", "method": "GET"})
+	assertError(t, resp, body, http.StatusBadRequest, "invalid_request")
+	resp, body = env.do(t, "POST", "/api/v1/diagnostics/request",
+		map[string]any{"listen": "*", "path": "/", "method": "TRACE"})
 	assertError(t, resp, body, http.StatusBadRequest, "invalid_request")
 
 	// Route probe through the real pipeline (named route test).

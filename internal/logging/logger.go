@@ -53,7 +53,8 @@ type ForwardHeader struct {
 // forward headers described on ForwardHeaders.
 type AccessEntry struct {
 	Time             time.Time `json:"time"`
-	Route            string    `json:"route"` // "" if unmatched
+	Route            string    `json:"route"`  // "" if unmatched
+	Listen           string    `json:"listen"` // computed inbound host[:port] (or "*") used for matching
 	Method           string    `json:"method"`
 	Path             string    `json:"path"` // NO query string (§14.3)
 	Status           int       `json:"status"`
@@ -78,6 +79,7 @@ func LogAccess(l *slog.Logger, e AccessEntry) {
 	}
 	l.Info("access",
 		slog.String("route", e.Route),
+		slog.String("listen", e.Listen),
 		slog.String("method", e.Method),
 		slog.String("path", e.Path),
 		slog.Int("status", e.Status),

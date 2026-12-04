@@ -72,8 +72,12 @@ const stages = computed<Stage[]>(() => {
       note: resolveFailed
         ? undefined
         : props.run.kind === 'request'
-          ? 'longest-prefix match on the inbound path (data plane)'
-          : 'named route resolved and rewritten through the real pipeline',
+          ? r.listen && r.listen !== ''
+            ? `listen "${r.listen}" → first matching route from top to bottom`
+            : 'first matching route from top to bottom (data plane)'
+          : r.listen && r.listen !== ''
+            ? `named route (listen "${r.listen}") resolved and rewritten`
+            : 'named route resolved and rewritten through the real pipeline',
       error: resolveFailed ? r.error : undefined,
     })
   }

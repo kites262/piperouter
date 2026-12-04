@@ -21,6 +21,7 @@ transports:
     url: http://127.0.0.1:7890
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: http://127.0.0.1:9000
@@ -119,6 +120,7 @@ func TestNewManagerHappyPath(t *testing.T) {
 func TestNewManagerSkipsDisabledRoutesInMetrics(t *testing.T) {
 	yaml := validYAML + `  - name: off
     enabled: false
+    listen: "*"
     prefix: /off
     options:
       target: http://127.0.0.1:9001
@@ -223,6 +225,7 @@ func TestApplyHappyPath(t *testing.T) {
 	newCfg := old.Config.Clone()
 	newCfg.Routes = append(newCfg.Routes, config.RouteConfig{
 		Name:   "extra",
+		Listen: "*",
 		Prefix: "/extra",
 		Proxy:  &config.ProxyOptions{Target: "http://127.0.0.1:9100"},
 	})
@@ -531,6 +534,7 @@ func TestInFlightSnapshotSurvivesSwap(t *testing.T) {
 	newCfg := inflight.Config.Clone()
 	newCfg.Routes = []config.RouteConfig{{
 		Name:   "other",
+		Listen: "*",
 		Prefix: "/other",
 		Proxy:  &config.ProxyOptions{Target: "http://127.0.0.1:9200"},
 	}}
@@ -642,6 +646,7 @@ func TestConcurrentApplyReloadCurrent(t *testing.T) {
 				cfg := base.Clone()
 				cfg.Routes = append(cfg.Routes, config.RouteConfig{
 					Name:   fmt.Sprintf("r-%d-%d", id, j),
+					Listen: "*",
 					Prefix: fmt.Sprintf("/r-%d-%d", id, j),
 					Proxy:  &config.ProxyOptions{Target: "http://127.0.0.1:9999"},
 				})

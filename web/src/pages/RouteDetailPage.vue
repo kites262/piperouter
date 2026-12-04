@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import { ApiError, getLogs, getRoute, getRouteMetrics, listTransports } from '@/api/client'
-import { routeTransport } from '@/api/types'
+import { routeListen, routeTransport } from '@/api/types'
 import type { AccessLogEntry, RouteConfig, RouteMetrics } from '@/api/types'
 import PipelineViz from '@/components/routes/PipelineViz.vue'
 import RouteTestDialog from '@/components/routes/RouteTestDialog.vue'
@@ -138,6 +138,7 @@ const configFields = computed(() => {
     return [
       { label: 'Name', value: r.name },
       { label: 'Type', value: 'static' },
+      { label: 'Listen', value: routeListen(r) },
       { label: 'Prefix', value: r.prefix },
       { label: 'Match', value: r.match === 'exact' ? 'exact' : 'prefix' },
       { label: 'File', value: r.options.file },
@@ -148,6 +149,7 @@ const configFields = computed(() => {
   return [
     { label: 'Name', value: r.name },
     { label: 'Type', value: 'proxy' },
+    { label: 'Listen', value: routeListen(r) },
     { label: 'Prefix', value: r.prefix },
     { label: 'Match', value: r.match === 'exact' ? 'exact' : 'prefix' },
     { label: 'Target', value: o.target },
@@ -411,6 +413,7 @@ function statusVariant(status: number): 'success' | 'accent' | 'warning' | 'dang
             <tr>
               <Th>Time</Th>
               <Th>Method</Th>
+              <Th>Listen</Th>
               <Th>Path</Th>
               <Th>Status</Th>
               <Th>Duration</Th>
@@ -420,7 +423,7 @@ function statusVariant(status: number): 'success' | 'accent' | 'warning' | 'dang
           </THead>
           <TBody>
             <Tr v-if="logEntries === null && logsError === ''">
-              <Td colspan="7">
+              <Td colspan="8">
                 <div class="flex items-center justify-center gap-2 py-6 text-fg-muted">
                   <Spinner size="sm" />
                   Loading recent requests…
@@ -428,7 +431,7 @@ function statusVariant(status: number): 'success' | 'accent' | 'warning' | 'dang
               </Td>
             </Tr>
             <Tr v-else-if="logEntries === null || logEntries.length === 0">
-              <Td colspan="7" class="py-8 text-center text-fg-muted">
+              <Td colspan="8" class="py-8 text-center text-fg-muted">
                 No recent requests for this route.
               </Td>
             </Tr>
@@ -436,6 +439,9 @@ function statusVariant(status: number): 'success' | 'accent' | 'warning' | 'dang
               <Tr v-for="(entry, i) in logEntries" :key="`${entry.time}-${i}`">
                 <Td class="font-mono text-xs">{{ fmtTime(entry.time) }}</Td>
                 <Td class="font-mono text-xs">{{ entry.method }}</Td>
+                <Td class="max-w-44 truncate font-mono text-xs text-fg-secondary" :title="entry.listen">
+                  {{ entry.listen || '—' }}
+                </Td>
                 <Td class="max-w-64">
                   <div class="flex min-w-0 items-center gap-2">
                     <span class="truncate font-mono text-xs" :title="entry.path">{{ entry.path }}</span>

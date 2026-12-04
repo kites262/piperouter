@@ -39,6 +39,7 @@ func newWSFixture(t *testing.T, custom websocket.Handler) *testProxy {
 version: v0.3
 routes:
   - name: ws
+    listen: "*"
     prefix: /ws
     options:
       target: %s
@@ -203,6 +204,7 @@ func TestWebSocketUpstreamDownReturns502(t *testing.T) {
 version: v0.3
 routes:
   - name: ws
+    listen: "*"
     prefix: /ws
     options:
       target: http://%s

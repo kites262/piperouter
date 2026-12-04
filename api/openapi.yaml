@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: PipeRouter Admin API
-  version: 0.5.0
+  version: 0.6.0
   description: |
     REST/JSON management API for PipeRouter, a lightweight HTTP distribution
     proxy. Served under `/api/v1` by the admin server (default
@@ -167,8 +167,9 @@ paths:
       operationId: createRoute
       summary: Create a route
       description: |
-        Adds a route and hot-applies the configuration. A duplicate name or
-        prefix yields `400 validation_failed`.
+        Prepends a route at the top of `routes[]` (highest evaluation priority)
+        and hot-applies the configuration. A duplicate name or duplicate
+        `(listen, prefix, match)` yields `400 validation_failed`.
       requestBody:
         required: true
         content:
@@ -184,6 +185,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RouteEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequestValidation'
+        '403':
+          $ref: '#/components/responses/OriginNotAllowed'
+        '409':
+          $ref: '#/components/responses/RevisionConflict'
+
+  /api/v1/routes-order:
+    put:
+      tags: [routes]
+      operationId: reorderRoutes
+      summary: Reorder routes
+      description: |
+        Reorders `routes[]` to match `names` (which must be an exact
+        permutation of all configured route names) and hot-applies the
+        configuration. Route order determines evaluation priority (top-to-bottom,
+        first match wins).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteReorderRequest'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '200':
+          description: Routes reordered; new configuration revision and ordered list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouteReorderResponse'
         '400':
           $ref: '#/components/responses/BadRequestValidation'
         '403':
@@ -1049,7 +1082,7 @@ components:
         type lives in the options block, whose schema is selected by type:
         "proxy" → ProxyRouteOptions, "static" → StaticRouteOptions. Unknown
         fields inside options are rejected as strictly as top-level ones.
-      required: [name, prefix, options]
+      required: [name, listen, prefix, options]
       properties:
         name:
           type: string
@@ -1070,6 +1103,14 @@ components:
           enum: [proxy, static]
           default: proxy
           example: proxy
+        listen:
+          type: string
+          description: >
+            Required inbound Host[:port] filter, or "*" to match any host.
+            Routes are evaluated top-to-bottom in configuration order (first
+            match wins); a non-"*" listen requires an exact match against the
+            normalized inbound Host header. No default is applied by the API.
+          example: '*'
         prefix:
           type: string
           description: >
@@ -1080,9 +1121,9 @@ components:
         match:
           type: string
           description: >
-            How prefix is compared to request paths. "prefix" (default) is
-            longest-prefix matching on path-segment boundaries; "exact"
-            matches only a request path equal to prefix — nothing below it.
+            How prefix is compared to request paths. "prefix" (default)
+            matches on path-segment boundaries; "exact" matches only a request
+            path equal to prefix — nothing below it.
           enum: [prefix, exact]
           default: prefix
           example: prefix
@@ -1299,6 +1340,33 @@ components:
           description: New active configuration revision.
         route:
           $ref: '#/components/schemas/RouteConfig'
+
+    RouteReorderRequest:
+      type: object
+      description: Route list reorder request (top-to-bottom evaluation order).
+      required: [names]
+      properties:
+        revision:
+          type: string
+          description: Expected active revision; omit or leave empty to skip the conflict check.
+        names:
+          type: array
+          description: Exact permutation of all configured route names in desired top-to-bottom order.
+          items:
+            type: string
+
+    RouteReorderResponse:
+      type: object
+      description: Result of reordering routes.
+      required: [revision, routes]
+      properties:
+        revision:
+          type: string
+          description: New active configuration revision.
+        routes:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouteConfig'
 
     TransportListResponse:
       type: object
@@ -1536,6 +1604,7 @@ components:
       required:
         - time
         - route
+        - listen
         - method
         - path
         - status
@@ -1550,6 +1619,10 @@ components:
         route:
           type: string
           description: Matched route name; empty if the request matched no route.
+        listen:
+          type: string
+          description: Computed canonical inbound host[:port] (or "*") evaluated during route matching.
+          example: coodex.top
         method:
           type: string
           example: GET
@@ -1661,9 +1734,16 @@ components:
     RequestTestRequest:
       type: object
       description: >
-        Inbound-request diagnostics: path is matched against the live route
-        table exactly like the data plane.
+        Inbound-request diagnostics: listen and path are matched against the
+        live route table in top-to-bottom route order (first match wins),
+        exactly like the data plane.
+      required: [listen]
       properties:
+        listen:
+          type: string
+          description: >
+            Required inbound Host[:port] or "*" to simulate.
+          example: '*'
         path:
           type: string
           description: >
@@ -1743,6 +1823,12 @@ components:
             Matched or named route for the probe; empty when the probe did
             not resolve a route (transport-only tests, or no match).
           example: openai
+        listen:
+          type: string
+          description: >
+            Computed canonical inbound host[:port] (or "*") evaluated by a
+            request/route probe. Omitted for transport-only probes.
+          example: coodex.top
         target_url:
           type: string
           description: Final rewritten target URL that was probed.

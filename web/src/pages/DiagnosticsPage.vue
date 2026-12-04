@@ -9,6 +9,7 @@ import { computed, ref } from 'vue'
 import { ApiError, testRequest } from '@/api/client'
 import { statusTone, useRunHistory } from '@/components/diagnostics/runs'
 import StagedResult from '@/components/diagnostics/StagedResult.vue'
+import { listenSyntaxError, normalizeListen } from '@/components/routes/validation'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Card from '@/components/ui/Card.vue'
@@ -24,14 +25,19 @@ const { runs, add: addRun, clear: clearRuns } = useRunHistory()
 // Diagnostics API only accepts GET/HEAD/POST (diagnostics.AllowedMethod).
 const METHODS = ['GET', 'HEAD', 'POST'] as const
 
+const listen = ref('*')
 const path = ref('/')
 const method = ref('GET')
 const body = ref('')
 const headers = ref('')
+const listenTouched = ref(false)
 const pathTouched = ref(false)
 const running = ref(false)
 const runError = ref<string | null>(null)
 const selectedRunId = ref<number | null>(null)
+
+const listenError = computed<string | null>(() => listenSyntaxError(listen.value))
+const showListenError = computed(() => listenTouched.value && listenError.value !== null)
 
 const pathError = computed<string | null>(() => {
   const raw = path.value.trim()
@@ -61,10 +67,13 @@ function describeError(err: unknown): string {
 }
 
 async function submit(): Promise<void> {
+  listenTouched.value = true
   pathTouched.value = true
-  if (running.value || pathError.value !== null) return
+  if (running.value || listenError.value !== null || pathError.value !== null) return
 
+  const reqListen = normalizeListen(listen.value)
   const reqPath = normalizePath(path.value)
+  listen.value = reqListen
   path.value = reqPath
   running.value = true
   runError.value = null
@@ -78,6 +87,7 @@ async function submit(): Promise<void> {
       requestHeaders = parsed as Record<string, string>
     }
     const result = await testRequest({
+      listen: reqListen,
       path: reqPath, method: method.value,
       ...(method.value === 'POST' && body.value !== '' ? { body: body.value } : {}),
       ...(requestHeaders ? { headers: requestHeaders } : {}),
@@ -85,7 +95,7 @@ async function submit(): Promise<void> {
     selectedRunId.value = addRun({
       kind: 'request',
       subject: result.route,
-      input: reqPath,
+      input: reqListen === '*' ? reqPath : `${reqListen}${reqPath}`,
       method: method.value,
       result,
     }).id
@@ -120,6 +130,30 @@ function clearHistory(): void {
         <Card glass title="Request probe">
           <form class="space-y-4" @submit.prevent="submit">
             <label class="block">
+              <span class="mb-1.5 block text-xs font-medium text-fg-secondary">Listen</span>
+              <Input
+                v-model="listen"
+                mono
+                placeholder="*"
+                :invalid="showListenError"
+                @blur="
+                  () => {
+                    listenTouched = true
+                    listen = normalizeListen(listen)
+                  }
+                "
+              />
+              <span v-if="showListenError" class="mt-1.5 block text-xs text-danger">
+                {{ listenError }}
+              </span>
+              <span v-else class="mt-1.5 block text-xs text-fg-muted">
+                Exact inbound <span class="font-mono">Host[:port]</span> (e.g.
+                <span class="font-mono">coodex.top</span>), or <span class="font-mono">*</span> to
+                probe without a specific Host.
+              </span>
+            </label>
+
+            <label class="block">
               <span class="mb-1.5 block text-xs font-medium text-fg-secondary">Path</span>
               <Input
                 v-model="path"
@@ -133,7 +167,8 @@ function clearHistory(): void {
               </span>
               <span v-else class="mt-1.5 block text-xs text-fg-muted">
                 Full path a client would send, e.g.
-                <span class="font-mono">/openai/models</span>. Matched with longest-prefix rules.
+                <span class="font-mono">/openai/models</span>. Evaluated top-to-bottom in route
+                order (first match wins).
               </span>
             </label>
 

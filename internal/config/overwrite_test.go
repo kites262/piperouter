@@ -119,6 +119,7 @@ overwrite:
       to: b
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: https://example.com

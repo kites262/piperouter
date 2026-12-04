@@ -89,6 +89,7 @@ func (s *server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/v1/routes", s.handleRouteList)
 	s.mux.HandleFunc("POST /api/v1/routes", s.handleRouteCreate)
+	s.mux.HandleFunc("PUT /api/v1/routes-order", s.handleRouteReorder)
 	s.mux.HandleFunc("GET /api/v1/routes/{name}", s.handleRouteGet)
 	s.mux.HandleFunc("PUT /api/v1/routes/{name}", s.handleRouteUpdate)
 	s.mux.HandleFunc("DELETE /api/v1/routes/{name}", s.handleRouteDelete)

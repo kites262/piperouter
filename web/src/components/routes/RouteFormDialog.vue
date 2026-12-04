@@ -13,8 +13,10 @@ import Switch from '@/components/ui/Switch.vue'
 import { useToast } from '@/composables/useToast'
 
 import {
+  normalizeListen,
   normalizePrefix,
   previewMapping,
+  validateListen,
   validateName,
   validatePrefix,
   validateTarget,
@@ -40,12 +42,13 @@ const emit = defineEmits<{ saved: []; reload: [] }>()
 
 const toast = useToast()
 
-type FieldName = 'name' | 'prefix' | 'target' | 'transport' | 'type'
+type FieldName = 'name' | 'listen' | 'prefix' | 'target' | 'transport' | 'type'
 
 const form = reactive({
   name: '',
   enabled: true,
   type: 'proxy' as 'proxy' | 'static',
+  listen: '*',
   prefix: '',
   match: 'prefix' as 'prefix' | 'exact',
   target: '',
@@ -57,6 +60,7 @@ const form = reactive({
 
 const touched = reactive<Record<FieldName, boolean>>({
   name: false,
+  listen: false,
   prefix: false,
   target: false,
   transport: false,
@@ -78,6 +82,8 @@ watch(open, (isOpen) => {
   form.name = source?.name ?? ''
   form.enabled = source?.enabled ?? true
   form.type = source?.type === 'static' ? 'static' : 'proxy'
+  // Create mode defaults listen to "*"; edit mode preserves the route's listen as-is.
+  form.listen = source !== null ? source.listen : '*'
   form.prefix = source?.prefix ?? ''
   form.match = source?.match === 'exact' ? 'exact' : 'prefix'
   form.overwrites = source?.type === 'proxy' ? [...(source.options.overwrites ?? [])] : []
@@ -93,6 +99,7 @@ watch(open, (isOpen) => {
     form.transport = source?.options.transport ?? 'direct'
   }
   touched.name = false
+  touched.listen = false
   touched.prefix = false
   touched.target = false
   touched.transport = false
@@ -115,9 +122,16 @@ const transportOptions = computed<TransportConfig[]>(() => {
 const fieldErrors = computed<Record<FieldName, string | null>>(() => ({
   name: validateName(form.name.trim(), props.routes, originalName.value),
   type: form.type === 'proxy' || form.type === 'static' ? null : 'Type must be proxy or static.',
+  listen: validateListen(form.listen),
   // Validate the raw value so a trailing "/" is flagged live; blur and
   // submit both auto-trim it (§6.4), so it never blocks saving.
-  prefix: validatePrefix(form.prefix.trim(), props.routes, originalName.value),
+  prefix: validatePrefix(
+    form.prefix.trim(),
+    form.listen,
+    form.match,
+    props.routes,
+    originalName.value,
+  ),
   target: validateTarget(form.target.trim(), form.type),
   transport: isStatic.value ? null : validateTransport(form.transport, transportOptions.value),
 }))
@@ -132,17 +146,24 @@ const visibleErrors = computed<Record<FieldName, string | null>>(() => {
   const values: Record<FieldName, string> = {
     name: form.name,
     type: form.type,
+    listen: form.listen,
     prefix: form.prefix,
     target: form.target,
     transport: form.transport,
   }
   const out = {} as Record<FieldName, string | null>
-  for (const field of ['name', 'type', 'prefix', 'target', 'transport'] as const) {
+  for (const field of ['name', 'type', 'listen', 'prefix', 'target', 'transport'] as const) {
     out[field] =
       touched[field] || submitted.value || values[field] !== '' ? fieldErrors.value[field] : null
   }
   return out
 })
+
+function onListenBlur(): void {
+  touched.listen = true
+  const normalized = normalizeListen(form.listen)
+  if (normalized !== form.listen) form.listen = normalized
+}
 
 /** §6.4 — auto-trim the non-root trailing "/" when the prefix field blurs. */
 function onPrefixBlur(): void {
@@ -152,7 +173,7 @@ function onPrefixBlur(): void {
 }
 
 const preview = computed(() =>
-  previewMapping(form.prefix, form.target, form.stripPrefix, form.type, form.match),
+  previewMapping(form.prefix, form.target, form.stripPrefix, form.type, form.match, form.listen),
 )
 
 function onReloadClick(): void {
@@ -170,12 +191,14 @@ async function submit(): Promise<void> {
   // auto-trimmed rather than blocking the save.
   form.name = form.name.trim()
   form.target = form.target.trim()
+  form.listen = normalizeListen(form.listen)
   form.prefix = normalizePrefix(form.prefix)
   if (hasErrors.value || saving.value) return
 
   const base = {
     name: form.name.trim(),
     enabled: form.enabled,
+    listen: normalizeListen(form.listen),
     prefix: normalizePrefix(form.prefix),
     match: form.match,
   }
@@ -232,7 +255,7 @@ async function submit(): Promise<void> {
     :description="
       isEdit
         ? `Changes to “${route?.name ?? ''}” apply immediately on save.`
-        : 'Map a path prefix to an upstream or a local file.'
+        : 'Inserted at the top of the route list (evaluated top-to-bottom, first match wins).'
     "
     max-width="max-w-xl"
   >
@@ -268,6 +291,26 @@ async function submit(): Promise<void> {
         </label>
       </div>
 
+      <!-- Listen -->
+      <label class="block space-y-1.5" @focusout="onListenBlur">
+        <span class="text-xs font-medium text-fg-secondary">Listen</span>
+        <Input
+          v-model="form.listen"
+          placeholder="*"
+          mono
+          :invalid="visibleErrors.listen !== null"
+        />
+        <span v-if="visibleErrors.listen" class="block text-xs text-danger">
+          {{ visibleErrors.listen }}
+        </span>
+        <span v-else class="block text-xs text-fg-muted">
+          Exact inbound <span class="font-mono">host[:port]</span> (e.g.
+          <span class="font-mono">coodex.top</span> or
+          <span class="font-mono">coodex.top:8443</span>), or
+          <span class="font-mono">*</span> for any host. Evaluated in list order from top to bottom.
+        </span>
+      </label>
+
       <!-- Prefix + Match -->
       <div class="grid gap-4 sm:grid-cols-2">
         <label class="block space-y-1.5" @focusout="onPrefixBlur">
@@ -284,8 +327,8 @@ async function submit(): Promise<void> {
           <span v-else class="block text-xs text-fg-muted">
             {{
               form.match === 'exact'
-                ? 'Only requests whose path equals this prefix are handled.'
-                : 'Incoming paths matching this prefix are handled. Longest prefix wins.'
+                ? 'Only requests whose path equals this prefix match this rule.'
+                : 'Segment-boundary prefix match; first matching rule from top to bottom wins.'
             }}
           </span>
         </label>
@@ -297,7 +340,7 @@ async function submit(): Promise<void> {
             <option value="exact">exact — this path only</option>
           </Select>
           <span class="block text-xs text-fg-muted">
-            exact keeps everything below the prefix answering 404.
+            exact lets deeper paths continue checking rules below this one.
           </span>
         </label>
       </div>

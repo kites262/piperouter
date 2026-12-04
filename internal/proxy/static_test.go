@@ -20,20 +20,22 @@ func TestServeStaticFile(t *testing.T) {
 	yaml := `
 version: v0.3
 routes:
-  - name: landing
-    type: static
-    prefix: /
-    options:
-      file: ` + path + `
   - name: api
+    listen: "*"
     prefix: /v1
     options:
       target: http://127.0.0.1:9
+  - name: landing
+    type: static
+    listen: "*"
+    prefix: /
+    options:
+      file: ` + path + `
 `
 	snap := buildSnapshot(t, yaml)
 	tp := newTestProxy(t, snap)
 
-	// Any path under / that is not a longer prefix hits the static file.
+	// Any path under / that is not matched by an earlier route hits the static file.
 	for _, p := range []string{"/", "/index.html", "/anything"} {
 		resp, err := http.Get(tp.server.URL + p)
 		if err != nil {
@@ -52,7 +54,7 @@ routes:
 		}
 	}
 
-	// Longer prefix /v1 still wins over root static.
+	// Earlier /v1 route wins over the root static catch-all below it.
 	resp, err := http.Get(tp.server.URL + "/v1/models")
 	if err != nil {
 		t.Fatal(err)
@@ -80,11 +82,13 @@ version: v0.3
 routes:
   - name: landing
     type: static
+    listen: "*"
     prefix: /
     match: exact
     options:
       file: ` + path + `
   - name: api
+    listen: "*"
     prefix: /v1
     options:
       target: http://127.0.0.1:9
@@ -138,6 +142,7 @@ version: v0.3
 routes:
   - name: landing
     type: static
+    listen: "*"
     prefix: /
     options:
       file: ` + path + `
@@ -177,6 +182,7 @@ version: v0.3
 routes:
   - name: landing
     type: static
+    listen: "*"
     prefix: /home
     options:
       file: ` + path + `

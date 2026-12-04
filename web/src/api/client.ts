@@ -19,6 +19,7 @@ import type {
   MetricsSnapshot,
   RouteConfig,
   RouteMetrics,
+  RouteReorderResponse,
   RequestTestRequest,
   RouteTestRequest,
   RoutesResponse,
@@ -165,6 +166,13 @@ export async function updateRoute(name: string, route: RouteConfig, revision?: s
 
 export async function deleteRoute(name: string, revision?: string): Promise<void> {
   await request('DELETE', `${BASE}/routes/${encodeURIComponent(name)}`, { revision })
+}
+
+export async function reorderRoutes(
+  names: string[],
+  revision?: string,
+): Promise<RouteReorderResponse> {
+  return request('PUT', `${BASE}/routes-order`, { revision, names })
 }
 
 // ---------------------------------------------------------------------------

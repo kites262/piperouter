@@ -132,6 +132,7 @@ func TestUnmatchedRouteReturnsPlain404(t *testing.T) {
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: http://%s
@@ -181,6 +182,7 @@ func TestMissingTransportReturns502(t *testing.T) {
 	// prove the invariant-broken path answers 502 instead of panicking.
 	table, err := router.BuildTable([]config.RouteConfig{{
 		Name:   "ghost",
+		Listen: "*",
 		Prefix: "/g",
 		Proxy: &config.ProxyOptions{
 			Target:    "http://127.0.0.1:9",
@@ -216,6 +218,7 @@ func TestUpstreamDownReturns502(t *testing.T) {
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: http://%s
@@ -259,6 +262,7 @@ network:
   response_header_timeout: 80ms
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: %s
@@ -294,6 +298,7 @@ func TestClientCancelWritesNothingAndSkipsObserve(t *testing.T) {
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: %s
@@ -372,6 +377,7 @@ func TestPanicRecoveryKeepsServing(t *testing.T) {
 version: v0.3
 routes:
   - name: api
+    listen: "*"
     prefix: /api
     options:
       target: %s

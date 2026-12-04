@@ -217,7 +217,10 @@ const (
 	MatchExact  = "exact"  // only a request path equal to Prefix matches
 )
 
-// RouteConfig declares one prefix→handler mapping (PRD §5.1).
+// ListenAll is the wildcard route listen value matching any inbound Host.
+const ListenAll = "*"
+
+// RouteConfig declares one listen+prefix→handler mapping (PRD §5.1).
 //
 // The wire shape (YAML and JSON, schema v0.3) is a tagged union: the shared
 // matching fields sit at the top level and everything specific to the
@@ -226,6 +229,7 @@ const (
 //
 //	name: api
 //	type: proxy            # selects the options schema; static uses options.file
+//	listen: "*"            # required: inbound host[:port] or "*"
 //	prefix: /v1
 //	match: prefix
 //	options:
@@ -240,7 +244,10 @@ type RouteConfig struct {
 	Name    string
 	Enabled *bool
 	// Type is "proxy" or "static". Empty means "proxy" and is normalized.
-	Type   string
+	Type string
+	// Listen is required: "*" (match every inbound Host) or a specific
+	// host / host:port ("coodex.top", "coodex.top:8443", "[::1]:8080").
+	Listen string
 	Prefix string
 	// Match is "prefix" (default: longest-prefix on path-segment boundaries)
 	// or "exact" (only a request path equal to Prefix matches — nothing
@@ -286,6 +293,7 @@ type routeConfigWire struct {
 	Name    string `yaml:"name" json:"name"`
 	Enabled *bool  `yaml:"enabled" json:"enabled"`
 	Type    string `yaml:"type" json:"type"`
+	Listen  string `yaml:"listen" json:"listen"`
 	Prefix  string `yaml:"prefix" json:"prefix"`
 	Match   string `yaml:"match" json:"match"`
 }
@@ -296,6 +304,7 @@ type routeConfigMarshal struct {
 	Name    string `yaml:"name" json:"name"`
 	Enabled *bool  `yaml:"enabled" json:"enabled"`
 	Type    string `yaml:"type" json:"type"`
+	Listen  string `yaml:"listen" json:"listen"`
 	Prefix  string `yaml:"prefix" json:"prefix"`
 	Match   string `yaml:"match" json:"match"`
 	Options any    `yaml:"options,omitempty" json:"options,omitempty"`
@@ -306,6 +315,7 @@ func (r RouteConfig) wireOut() routeConfigMarshal {
 		Name:    r.Name,
 		Enabled: r.Enabled,
 		Type:    r.Type,
+		Listen:  r.Listen,
 		Prefix:  r.Prefix,
 		Match:   r.Match,
 	}
@@ -355,6 +365,7 @@ func (r *RouteConfig) UnmarshalYAML(value *yaml.Node) error {
 	r.Name = wire.Name
 	r.Enabled = wire.Enabled
 	r.Type = wire.Type
+	r.Listen = wire.Listen
 	r.Prefix = wire.Prefix
 	r.Match = wire.Match
 	hasOptions := !wire.Options.IsZero() && wire.Options.Tag != "!!null"
@@ -378,6 +389,7 @@ func (r *RouteConfig) UnmarshalJSON(data []byte) error {
 	r.Name = wire.Name
 	r.Enabled = wire.Enabled
 	r.Type = wire.Type
+	r.Listen = wire.Listen
 	r.Prefix = wire.Prefix
 	r.Match = wire.Match
 	hasOptions := len(wire.Options) > 0 && !bytes.Equal(bytes.TrimSpace(wire.Options), []byte("null"))
@@ -434,6 +446,12 @@ func (r RouteConfig) EffectiveType() string {
 		return RouteTypeProxy
 	}
 	return r.Type
+}
+
+// EffectiveListen returns the canonical listen target (empty stays empty so
+// Validate rejects missing listen).
+func (r RouteConfig) EffectiveListen() string {
+	return NormalizeListen(r.Listen)
 }
 
 // EffectiveMatch returns the match mode after treating empty as prefix.
@@ -513,6 +531,7 @@ func (c *Config) Normalize() {
 		if rt.Type == "" {
 			rt.Type = RouteTypeProxy
 		}
+		rt.Listen = NormalizeListen(rt.Listen)
 		if rt.Match == "" {
 			rt.Match = MatchPrefix
 		}

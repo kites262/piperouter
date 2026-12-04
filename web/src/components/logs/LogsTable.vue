@@ -20,7 +20,7 @@ type BadgeVariant = 'default' | 'accent' | 'success' | 'warning' | 'danger' | 'm
 
 /** Stable row key: entries arrive newest-first and are never re-sorted. */
 function rowKey(entry: AccessLogEntry, index: number): string {
-  return `${entry.time}|${entry.path}|${index}`
+  return `${entry.time}|${entry.listen}|${entry.path}|${index}`
 }
 
 /**
@@ -28,7 +28,7 @@ function rowKey(entry: AccessLogEntry, index: number): string {
  * expanded while polling prepends new rows above it.
  */
 function contentKey(entry: AccessLogEntry): string {
-  return `${entry.time}|${entry.path}|${entry.status}|${entry.duration_ms}`
+  return `${entry.time}|${entry.listen}|${entry.path}|${entry.status}|${entry.duration_ms}`
 }
 
 const expanded = ref(new Set<string>())
@@ -134,6 +134,7 @@ function viewDetails(entry: AccessLogEntry): void {
         <col class="w-8" />
         <col class="w-48" />
         <col class="w-36" />
+        <col class="w-36" />
         <col class="w-32" />
         <col class="w-14" />
         <col class="w-20" />
@@ -144,6 +145,7 @@ function viewDetails(entry: AccessLogEntry): void {
           <th class="px-1 py-2"><span class="sr-only">Details</span></th>
           <th class="px-3 py-2 text-center text-[11px] font-medium uppercase tracking-wider text-fg-muted">Datetime</th>
           <th class="px-3 py-2 text-center text-[11px] font-medium uppercase tracking-wider text-fg-muted">IP</th>
+          <th class="px-3 py-2 text-center text-[11px] font-medium uppercase tracking-wider text-fg-muted">Listen</th>
           <th class="px-3 py-2 text-center text-[11px] font-medium uppercase tracking-wider text-fg-muted">Route</th>
           <th class="px-2 py-2 text-center text-[11px] font-medium uppercase tracking-wider text-fg-muted">Status</th>
           <th class="px-2 py-2 text-center text-[11px] font-medium uppercase tracking-wider text-fg-muted" title="milliseconds">
@@ -175,6 +177,10 @@ function viewDetails(entry: AccessLogEntry): void {
               <span v-if="clientIp(entry)" class="text-fg-secondary">{{ clientIp(entry) }}</span>
               <span v-else class="text-fg-muted">—</span>
             </td>
+            <td class="truncate px-3 py-1.5 text-center" :title="entry.listen || undefined">
+              <span v-if="entry.listen && entry.listen !== '*'" class="text-fg-secondary">{{ entry.listen }}</span>
+              <span v-else class="text-fg-muted">{{ entry.listen || '—' }}</span>
+            </td>
             <td class="truncate px-3 py-1.5 text-center" :title="entry.route !== '' ? entry.route : undefined">
               <span v-if="entry.route !== ''" class="text-fg-secondary">{{ entry.route }}</span>
               <span v-else class="text-fg-muted">—</span>
@@ -189,15 +195,22 @@ function viewDetails(entry: AccessLogEntry): void {
             </td>
             <td class="truncate border-l border-dashed border-border px-3 py-1.5 text-fg" :title="entry.path">{{ entry.path }}</td>
           </tr>
-          <!-- Collapsible detail: Method / Transport / Stream / Error + forward headers. -->
+          <!-- Collapsible detail: Method / Listen / Transport / Stream / Error + forward headers. -->
           <tr v-if="isExpanded(entry)" class="bg-bg-deep/40">
             <td class="px-1 py-0" />
-            <td :colspan="6" class="px-3 pb-2.5 pt-1.5">
+            <td :colspan="7" class="px-3 pb-2.5 pt-1.5">
               <dl class="space-y-1">
                 <div class="flex items-center gap-2">
                   <dt class="shrink-0 text-[11px] text-fg-muted">Method</dt>
                   <dd>
                     <Badge :variant="methodVariant(entry.method)" mono>{{ entry.method }}</Badge>
+                  </dd>
+                </div>
+                <div class="flex items-baseline gap-2 min-w-0">
+                  <dt class="shrink-0 text-[11px] text-fg-muted">Listen</dt>
+                  <dd class="min-w-0 truncate text-fg-secondary" :title="entry.listen || undefined">
+                    <template v-if="entry.listen !== ''">{{ entry.listen }}</template>
+                    <span v-else class="text-fg-muted">—</span>
                   </dd>
                 </div>
                 <div class="flex items-baseline gap-2 min-w-0">

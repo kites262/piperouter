@@ -104,10 +104,11 @@ overwrite:                      # optional; disabled by default
         op: set
         value: gpt-6.1-sol-1
 
-routes:                         # prefix → handler mappings
+routes:                         # listen + prefix → handler mappings
   - name: openai
     enabled: true
     type: proxy                 # default; selects the options schema
+    listen: "*"                 # "*" (default: all hosts) or host[:port], e.g. coodex.top or coodex.top:8443
     prefix: /openai
     match: prefix               # prefix (default) | exact
     options:                    # proxy-specific fields
@@ -217,7 +218,8 @@ Shared fields (every route):
 | `name` | string | yes | — | unique; must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
 | `enabled` | bool | no | `true` | disabled routes are kept in the file but never match |
 | `type` | string | no | `"proxy"` | `proxy` (reverse-proxy) or `static` (serve one local file); selects the `options` schema |
-| `prefix` | string | yes | — | path prefix to match; unique across routes (see rules below) |
+| `listen` | string | yes | — | inbound `Host[:port]` filter (e.g. `coodex.top`, `coodex.top:8443`, `[::1]:8080`), or `"*"` to match all hosts (WebUI defaults new routes to `"*"`, API and config file require an explicit value); `(listen, prefix)` must be unique |
+| `prefix` | string | yes | — | path prefix to match; unique within the same `listen` (see rules below) |
 | `match` | string | no | `"prefix"` | `prefix` (longest-prefix on path-segment boundaries) or `exact` (only a request path **equal** to `prefix` matches — nothing below it) |
 | `options` | object | yes | — | type-specific fields, see below |
 
@@ -261,6 +263,7 @@ Typical landing page + API split (longest prefix wins, so `/v1` beats `/`):
 routes:
   - name: api
     type: proxy
+    listen: "*"
     prefix: /v1
     options:
       target: https://api.example.com/v1
@@ -268,6 +271,7 @@ routes:
 
   - name: landing
     type: static
+    listen: "*"
     prefix: /
     match: exact                # serve the page at "/" only; scanner paths get the plain 404
     options:
@@ -399,7 +403,8 @@ The loader rejects a configuration (listing **all** problems at once) when any o
 - a `proxy` route references a transport that doesn't exist (`direct` is always known);
 - an Overwrite rule has an invalid or duplicate name, an unsupported phase or operator, an invalid JSON path, or invalid UTF-8 values;
 - a `proxy` route references an unknown or duplicate Overwrite rule, or binds conflicting condition phase/path/value and action phase/path combinations;
-- a route `prefix` is duplicated or violates the prefix rules below;
+- a route `listen` is invalid (must be `*` or a valid `host[:port]` without scheme, path, query, userinfo or wildcard characters);
+- a route `(listen, prefix)` pair is duplicated or `prefix` violates the prefix rules below;
 - a `proxy` route `options.target` is missing, not an absolute URL, not `http`/`https`, has no host, or contains userinfo, a query, or a fragment;
 - a `static` route `options.file` is missing, looks like a URL, has a trailing separator, is relative without a config-file base directory, fails to resolve to an absolute path, or (when the resolved path already exists) is not a regular file;
 - `tls.enabled: true` but `cert_file` or `key_file` is empty;
@@ -429,9 +434,22 @@ The loader rejects non-canonical prefixes rather than silently fixing them. The 
 
 ## Matching semantics
 
-Only **path-prefix** matching exists — no host, method, header, query or regex matching.
+Routes are evaluated **strictly top-to-bottom in `routes[]` order (first match wins)** — there are no hidden host-tier or longest-prefix overrides. Drag rows in the WebUI (or reorder `routes:` in YAML) to control evaluation priority; newly created routes in the WebUI / API are inserted at the top by default.
 
-A route with `prefix: /openai` matches a request path `P` when:
+### `listen` exact matching and `*` wildcard
+
+Each route requires an explicit `listen` value: `"*"` (matches any inbound `Host` — pre-filled by default when creating a route in the WebUI), or an exact hostname / IP with optional `:port` (normalized to lowercase, e.g. `coodex.top`, `coodex.top:8443`, `[::1]:8080`). Inbound `r.Host` is normalized to lowercase with any trailing DNS dot stripped (an empty `Host` is recorded as `"*"`), and that computed `listen` value is recorded in every access-log entry.
+
+For each enabled route from top to bottom, a request matches iff **both** conditions hold:
+
+1. **Listen condition**: `route.listen == "*"` OR `route.listen` equals the normalized inbound `Host` **exact string** (`listen: r8.ink` matches `Host: r8.ink`, not `Host: r8.ink:8443`; `listen: r8.ink:8443` matches `Host: r8.ink:8443`, not `Host: r8.ink`).
+2. **Path condition**: segment-boundary prefix match (`match: prefix`) or exact path match (`match: exact`).
+
+Place more specific rules (longer prefixes, `match: exact` overrides, or host-specific overrides) **above** broader catch-all rules (`prefix: /` or `listen: "*"`). The WebUI flags any enabled route that is completely shadowed by an earlier route.
+
+### Path prefix matching
+
+For `match: prefix` (the default), a route with `prefix: /openai` matches a request path `P` when:
 
 ```text
 P == "/openai"   OR   P starts with "/openai/"
@@ -447,9 +465,7 @@ i.e. matching is **path-segment-boundary aware**:
 | `/openai2` | **no** |
 | `/openai-test` | **no** |
 
-When several routes match, the **longest prefix wins** — the order of routes in the file never affects the result. With prefixes `/api`, `/api/openai` and `/api/openai/v1` configured, a request to `/api/openai/v1/models` always hits `/api/openai/v1`.
-
-The root prefix `/` matches every request (useful as a catch-all; any longer prefix still wins). Disabled routes are skipped entirely.
+When several routes could match a request, the **first matching route from top to bottom wins**. Place `/api/openai/v1` above `/api/openai` and `/api`, and place any catch-all `prefix: /` at the bottom. Disabled routes are skipped entirely.
 
 ### `match: exact`
 

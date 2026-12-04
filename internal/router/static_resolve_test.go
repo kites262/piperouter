@@ -24,6 +24,7 @@ func TestBuildTableResolvesRelativeStaticOnce(t *testing.T) {
 	tbl, err := BuildTable([]config.RouteConfig{{
 		Name:   "home",
 		Type:   config.RouteTypeStatic,
+		Listen: "*",
 		Prefix: "/",
 		Static: &config.StaticOptions{File: rel},
 	}}, dir)
